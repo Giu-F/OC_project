@@ -1504,6 +1504,71 @@ receptor_tiles(corrected, "S14D")
 
 ## Revision analyses
 
+### DIA protein normalization in Spectronaut
+
+The revision tested whether the choice of normalization changed the protein results. Following `New_OC_Prot_SN18_SNnorm.R`, we average the log2 intensities exported by Spectronaut directly. The original script also calculated a median-aligned matrix, but used the Spectronaut values for replicate averaging. Filtering, patient blocking and differential abundance thresholds are the same as in the main analysis. The normalized export is included in this repository because it is absent from PXD061015.
+
+```{r}
+#| label: sn-normalization
+sn <- local({
+  mydata <- as.data.frame(fread(file.path(dia,
+    "20241123_090954_20231025_GF_OC_Prot_dDIA_Report_norm.tsv")))
+  mydata <- mydata[mydata$PG.FastaFiles == "Human_UP_2023-03" &
+                     mydata$PG.Genes != "", -5]
+  colnames(mydata) <- sub("^.*?Prot_", "", colnames(mydata))
+  colnames(mydata) <- sub("F2_", "", colnames(mydata))
+  colnames(mydata) <- sub("[.]raw[.]PG[.]Log2Quantity$", "", colnames(mydata))
+
+  samples <- as.vector(rbind(paste0("P", 1:10, "_Adh"), paste0("P", 1:10, "_Sph")))
+  injection <- factor(sub("_0[12]$", "", names(mydata)[8:47]), levels = samples)
+  stopifnot(nrow(mydata) == 6780, all(table(injection) == 2))
+  average <- t(apply(mydata[, 8:47], 1, function(x)
+    tapply(x, injection, mean, na.rm = TRUE)))
+  patient <- factor(sub("_.*", "", samples), levels = paste0("P", 1:10))
+  group <- factor(sub(".*_", "", samples), levels = c("Adh", "Sph"))
+  keep <- rowSums(!is.na(average[, group == "Adh"])) >= 3 &
+          rowSums(!is.na(average[, group == "Sph"])) >= 3
+  design <- model.matrix(~ patient + group)
+  fit <- lmFit(average[keep, ], design)
+  fit2 <- eBayes(fit, legacy = TRUE)
+  tab <- topTable(fit2, coef = "groupSph", n = Inf, sort.by = "none")
+  cbind(mydata[keep, 1:7], tab) %>%
+    mutate(Sph.vs.Adh = case_when(
+      logFC > 0.89 & adj.P.Val <= 0.01 ~ "Up-regulated",
+      logFC < -0.70 & adj.P.Val <= 0.01 ~ "Down-regulated",
+      TRUE ~ "Unchanged"
+    ))
+})
+stopifnot(nrow(sn) == 6558, !anyDuplicated(sn$PG.ProteinGroups))
+table(sn$Sph.vs.Adh)
+```
+
+#### Agreement with the main analysis
+
+Match protein groups by accession before comparing the two fits. The table includes every tested group. Pearson correlation uses only pairs with finite log2 fold changes.
+
+```{r}
+#| label: sn-agreement
+stopifnot(!anyDuplicated(prot$PG.ProteinGroups),
+          setequal(prot$PG.ProteinGroups, sn$PG.ProteinGroups))
+sn_match <- sn[match(prot$PG.ProteinGroups, sn$PG.ProteinGroups), ]
+sn_counts <- table(Median = prot$Sph.vs.Adh, Spectronaut = sn_match$Sph.vs.Adh)
+knitr::kable(addmargins(sn_counts), caption = "Median alignment (rows) versus Spectronaut normalization (columns)")
+sn_pairs <- data.frame(median_fc = prot$logFC, sn_fc = sn_match$logFC)
+sn_pairs <- subset(sn_pairs, is.finite(median_fc) & is.finite(sn_fc))
+sn_r <- with(sn_pairs, cor(median_fc, sn_fc))
+sn_plot <- ggplot(sn_pairs, aes(median_fc, sn_fc)) +
+  geom_abline(slope = 1, intercept = 0, linetype = 2, colour = "grey50") +
+  geom_point(size = 1, alpha = 0.4, colour = "#24635D") +
+  coord_equal() + theme_bw(base_size = 12) +
+  labs(x = "Median alignment (log2 fold change)",
+       y = "Spectronaut normalization (log2 fold change)",
+       subtitle = sprintf("Pearson r = %.4f across %d protein groups", sn_r, nrow(sn_pairs)))
+draw("Revision_SN_normalization", sn_plot, 7, 6)
+```
+
+Both analyses tested 6,558 protein groups. Spectronaut normalization classified 279 as higher and 275 as lower in OCSCs, compared with 246 and 349 after median alignment. No protein group changed directly from significantly higher to significantly lower or vice versa.
+
 ### CD44 protein group and precursors
 
 The revision used a separate Spectronaut search against a FASTA database containing CD44 isoforms. The export groups multiple CD44 accessions together. The plots below show the shared protein group and its measured precursors. They do not establish abundance for individual isoforms.

@@ -19,7 +19,7 @@ install.packages(c("BiocManager", "ggplot2", "ggrepel", "pheatmap",
 BiocManager::install(c("limma", "enrichplot"))
 ```
 
-The repository includes three processed tables for the revision analyses. To render the complete notebook, add the other inputs listed below to `data/` and the saved enrichment outputs to `results/archived/`.
+The repository includes four processed tables for the revision analyses. To render the complete notebook, add the other inputs listed below to `data/` and the saved enrichment outputs to `results/archived/`.
 
 To keep inputs elsewhere, set `OC_DATA_DIR` in a local project `.Renviron` to their parent folder. Use forward slashes and restart RStudio after changing it.
 
@@ -38,6 +38,7 @@ data/
   dia prot/
     20231223_113739_20231025_GF_OC_Prot_dDIA_Report.tsv
     20241118_135212_20231025_GF_OC_Prot_dDIA_Report.tsv
+    20241123_090954_20231025_GF_OC_Prot_dDIA_Report_norm.tsv
     PDGFR_precursors_Report.tsv
     CD44_precursors_Report.tsv
     CD44_protein_Report.tsv
@@ -123,6 +124,12 @@ The notebook uses the analysis and plotting procedures from the R scripts (`New_
 
 The [PRIDE file inventory](https://www.ebi.ac.uk/pride/ws/archive/v2/projects/PXD061015/files?pageSize=1000&page=0) was checked on 21 December 2026. The two CD44 reports are absent. The `modificationSpecificPeptides.txt` inside PRIDE's `txt.zip` comes from the main phosphosite search and lacks the variable lysine and N-terminal TMT columns. This repository includes the two original CD44 reports and the seven columns used for the labeling calculation.
 
+### DIA protein normalization in Spectronaut
+
+The [Spectronaut-normalized export](data/dia%20prot/20241123_090954_20231025_GF_OC_Prot_dDIA_Report_norm.tsv) is included here because it is absent from PXD061015. It is separate from the 2023 DIA report deposited in PRIDE. Run the notebook's `inputs` and `sn-normalization` chunks to reproduce the alternative fit using the included report. For the `sn-agreement` comparison, also run `process-dia` with the two main Spectronaut inputs.
+
+The alternative fit averages the exported log2 intensities directly. Both models test the same 6,558 protein groups. The log2 fold changes correlate at Pearson r = 0.992. Spectronaut normalization yields 279 increases and 275 decreases, compared with 246 and 349 under median alignment. No significant call reverses direction.
+
 ### CD44 isoforms
 
 The separate Spectronaut search included CD44 isoforms in the FASTA database. Its two exports contain one protein group and 22 precursor entries across 40 injections. The notebook plots the protein group, precursor counts, summed intensities and individual precursor profiles. Shared peptide signals cannot establish expression of specific isoforms.
@@ -160,4 +167,4 @@ Render [OC_paper.qmd](OC_paper.qmd) locally to generate the HTML report with ana
 
 ## Data handling
 
-Git includes the project sources, documentation and only the three revision tables described above. Keep all other inputs, clinical records, local configuration, plots and rendered reports private. Review `git status --short` before committing.
+Git includes the project sources, documentation and only the four revision tables described above. Keep all other inputs, clinical records, local configuration, plots and rendered reports private. Review `git status --short` before committing.

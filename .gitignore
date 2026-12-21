@@ -6,6 +6,7 @@
 /data/dia prot/*
 !/data/dia prot/CD44_precursors_Report.tsv
 !/data/dia prot/CD44_protein_Report.tsv
+!/data/dia prot/20241123_090954_20231025_GF_OC_Prot_dDIA_Report_norm.tsv
 !/data/tmt phos/
 /data/tmt phos/*
 !/data/tmt phos/labeling_efficiency.tsv
