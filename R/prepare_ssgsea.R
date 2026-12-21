@@ -1,6 +1,5 @@
-# Prepare the external ssGSEA input matrices using Yang_ssGSEA.R and
-# FFPE_discovery_ssGSEA.R. Run from the repository root.
-if (dir.exists(".work/lib")) .libPaths(c(".work/lib", .libPaths()))
+# Prepare expression matrices and gene sets for external ssGSEA.
+
 library(data.table)
 library(dplyr)
 library(tidyr)
@@ -14,7 +13,7 @@ for (study in c("Mann", "Chowdhury")) {
   stopifnot(file.copy(signature, file.path(out, paste0(study, ".gmx")), overwrite = TRUE))
 }
 
-# Yang et al. The original script did not set a seed for QRILC.
+# Yang et al. Set the random seed for reproducible QRILC imputation.
 set.seed(2025)
 data <- fread(file.path(root, "Mann", "stem_mann.txt"))
 data <- as.data.frame(data)

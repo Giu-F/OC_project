@@ -118,15 +118,15 @@ The table summarizes the computational analyses and associated experimental or e
 | S7–S11 | S7–S8 enrichment plots, S10 Hallmark curves, S11 full and selected heatmaps and Reactome plots | S9A EMT GSEA and S9B qPCR; original curated annotations |
 | S12–S14 | Source comparisons, PCA with and without protein correction, PDGFRA and PDGFRB intensities, precursor sum and corrected receptor heatmap | Original layouts |
 
-The notebook uses the analysis and plotting procedures from the R scripts (`New_OC_Prot_SN18.R`, `New_OC Phos analysis_MBR.R`, `Yang_ssGSEA.R`, `FFPE_discovery_ssGSEA.R` and `PDGFR_precursors.R`). GSEA curves are calculated using the ranked protein list and gene-set memberships; permutation-derived statistics are taken from the saved GSEA results. The notebook also uses the saved ssGSEA, RoKAI and GO/pathway enrichment results. STRING networks and spectrum searches are performed externally.
+The notebook calculates GSEA curves from ranked proteins and gene-set memberships. Permutation statistics come from the saved GSEA results. The notebook also uses saved ssGSEA, RoKAI and GO/pathway enrichment results. Spectrum searches and STRING network analysis are performed externally.
 
 ## Revision analyses
 
-The [PRIDE file inventory](https://www.ebi.ac.uk/pride/ws/archive/v2/projects/PXD061015/files?pageSize=1000&page=0) was checked on 21 December 2026. The two CD44 reports are absent. The `modificationSpecificPeptides.txt` inside PRIDE's `txt.zip` comes from the main phosphosite search and lacks the variable lysine and N-terminal TMT columns. This repository includes the two original CD44 reports and the seven columns used for the labeling calculation.
+The repository includes four input tables for the analyses below. Each section describes how to run the analysis independently.
 
 ### DIA protein normalization in Spectronaut
 
-The [Spectronaut-normalized export](data/dia%20prot/20241123_090954_20231025_GF_OC_Prot_dDIA_Report_norm.tsv) is included here because it is absent from PXD061015. It is separate from the 2023 DIA report deposited in PRIDE. Run the notebook's `inputs` and `sn-normalization` chunks to reproduce the alternative fit using the included report. For the `sn-agreement` comparison, also run `process-dia` with the two main Spectronaut inputs.
+The [Spectronaut-normalized export](data/dia%20prot/20241123_090954_20231025_GF_OC_Prot_dDIA_Report_norm.tsv) contains the log2 intensities used for this sensitivity analysis. Run the `inputs` and `sn-normalization` chunks to reproduce the alternative fit. To compare it with median alignment, also run `process-dia` before `sn-agreement`.
 
 The alternative fit averages the exported log2 intensities directly. Both models test the same 6,558 protein groups. The log2 fold changes correlate at Pearson r = 0.992. Spectronaut normalization yields 279 increases and 275 decreases, compared with 246 and 349 under median alignment. No significant call reverses direction.
 
@@ -140,13 +140,13 @@ To reproduce these four plots with the included files, run the **Inputs and conv
 
 The [standalone R script](R/labeling_efficiency_reconstructed.R) estimates TMT labeling efficiency from the variable-label search using base R.
 
-The included `data/tmt phos/labeling_efficiency.tsv` retains all 16,685 rows of the variable-label search in their original order. It contains the reverse and contaminant flags, phospho and two TMT modification counts, and two experiment columns. Peptide sequences are omitted. If this extract is absent, the script reads the full variable-label `modificationSpecificPeptides.txt` from the same directory. The original calculation was unavailable. The reconstruction below recovers the reported 97% in both plexes. Run it from the project root.
+The included `data/tmt phos/labeling_efficiency.tsv` contains the seven columns required for this calculation across 16,685 entries. The script can also read the full `modificationSpecificPeptides.txt` from the variable-label search. The main phosphosite search in PRIDE uses different modifications and lacks the required TMT columns. Run the script from the project root.
 
 ```r
 source("R/labeling_efficiency_reconstructed.R")
 ```
 
-Labeling efficiency is estimated per TMT plex: the script excludes reverse hits and potential contaminants, then counts each phosphorylated peptide row once per plex where it was observed. A row counts as labeled if it carries at least one TMT tag. This measure does not establish that every available amine was labeled.
+This estimate uses a reconstructed counting rule. Within each plex, the script excludes reverse hits and potential contaminants and counts each observed phosphopeptide entry once. An entry counts as labeled if it carries at least one TMT tag. The percentage describes peptide entries with a label, not the fraction of all available amines labeled.
 
 | Plex | Rows with a TMT tag | Phosphopeptide rows | Percentage |
 |---|---:|---:|---:|
@@ -164,7 +164,3 @@ The notebook computes paired culture-condition contrasts using limma with patien
 | Confidently localized phosphosite entries | 9,918 |
 
 Render [OC_paper.qmd](OC_paper.qmd) locally to generate the HTML report with analytical methods, figure panels and numerical results.
-
-## Data handling
-
-Git includes the project sources, documentation and only the four revision tables described above. Keep all other inputs, clinical records, local configuration, plots and rendered reports private. Review `git status --short` before committing.

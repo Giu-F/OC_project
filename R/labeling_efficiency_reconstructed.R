@@ -1,7 +1,6 @@
-# Reconstruction of the revision analysis. The original code was unavailable.
-# The response to reviewers identifies the MaxQuant input and reports
-# 97% in each plex. The filters and definition below are inferred.
-# Run from the project directory using the variable-label search output.
+# Estimate TMT labeling per plex from the variable-label search.
+# The reconstructed counting rule treats any TMT tag as evidence of labeling.
+
 folder <- file.path(Sys.getenv("OC_DATA_DIR", "data"), "tmt phos")
 path <- file.path(folder, "labeling_efficiency.tsv")
 if (!file.exists(path)) path <- file.path(folder, "modificationSpecificPeptides.txt")

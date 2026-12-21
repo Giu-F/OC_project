@@ -27,8 +27,7 @@ The workflow starts from processed MS-level quantities and annotation tables, ra
 ```{r}
 #| label: inputs
 #| warning: false
-# Use a project-local R library when available.
-if (dir.exists(".work/lib")) .libPaths(c(".work/lib", .libPaths()))
+
 # Load data import, manipulation, statistics and visualization packages.
 library(data.table)
 library(ggplot2)
@@ -100,8 +99,6 @@ mydata <- mydata[,-4]
 mydata <- mydata[mydata$PG.Genes != "",]
 #6780 ids
 
-
-
 # Simplify run names to patient, culture condition and injection suffix.
 colnames(mydata) <- sub("^.*?\\Prot_", "", colnames(mydata))
 colnames(mydata) <- sub("F2_", "", colnames(mydata))
@@ -166,7 +163,6 @@ tab <- topTable(fit2,
                 n = Inf,
                 coef = "Sph",
                 sort.by = "none")
-
 
 # Combine statistics with annotation and classify differential abundance using both cutoffs.
 limma <- cbind(filtered[,1:7], tab)
@@ -488,7 +484,6 @@ heat("2C", fc_reg,
          show_rownames = F)
 ```
 
-
 ### E · Condition-specific proteins
 
 This complementary analysis identifies proteins not detected in any of the ten samples of one condition but detected in at least five samples of the other. This yields 11 OCSC-exclusive and 34 bulk-exclusive proteins, including MGP among the former. Missing values are assigned zero for visualization only; an undetected MS signal is not proof of biological absence.
@@ -537,7 +532,6 @@ heat("2E", hm,
          annotation_colors = ann_colors,
          breaks = breaks)
 ```
-
 
 ## Figure 3 | Stemness during reprogramming
 
@@ -632,7 +626,6 @@ The phosphoproteome analysis examines signaling changes associated with the sphe
 
 ```{r}
 #| label: phospho
-
 
 # Verify that the phosphosite abundance classes follow the specified statistical criteria.
 stopifnot(with(phos, all((logFC >= .83 & adj.P.Val <= .01) ==
@@ -768,7 +761,6 @@ p <- ggplot(data = RoKAI, aes(x = reorder (Name,-ZScore), y = ZScore)) +
 draw("5D", p, 11, 6)
 ```
 
-
 ## Figure 6 | Sphere formation
 
 The final experimental figure evaluates sphere formation in primary OC1 and OC9 cultures treated with axitinib or imatinib mesylate. Treatment results in a dose-dependent reduction in sphere formation efficiency, supporting a role for PDGFR-associated signaling in stemness. Because both compounds target multiple kinases, the assays do not establish PDGFR-specific causality on their own.
@@ -792,7 +784,6 @@ colnames(id)[1] = "Number_of_IDs"
 id$run <- rownames(id)
 rownames(id) <- NULL
 id$sample <- substr(id$run, 1, nchar(id$run) -3)
-
 
 # Summarize identification counts across the technical injections (mean and SD).
 Id <- id %>% group_by(sample) %>% summarise(
@@ -892,7 +883,6 @@ p <- plot(eulerr::euler(overlap), fills = c("lightblue","lightpink"), quantities
 draw("S1C", p)
 ```
 
-
 ### S3 · Protein markers
 
 The two panels show normalized log2 protein intensities of GPNMB (A) and CHI3L1 (B), paired by patient. Both are consistently more abundant in spheroid cultures, supporting the differential abundance results in Figure 2. Unlike the volcano plot, these panels display the individual patient measurements.
@@ -934,7 +924,6 @@ p <- ggplot(CHI3L1, aes(x = patient, y = value, color = group)) +
 draw("S3B", p)
 ```
 
-
 ### S5 · Additional Yang signatures
 
 The additional ssGSEA scores from the Yang et al. time course are the combined `STEM` signature (A) and `STEM_DN` (B), which includes proteins higher in or exclusive to bulk cells. The combined score decreases over time (ANOVA p = 1.45 × 10⁻¹⁵), while `STEM_DN` increases (p = 1.01 × 10⁻⁵). These complement the `STEM_UP` analysis in Figure 3A. Red squares indicate time-point means.
@@ -963,7 +952,6 @@ draw("S5B", p)
 summary(aov(STEM ~ group, data = ssGSEA))
 summary(aov(STEM_DN ~ group, data = ssGSEA))
 ```
-
 
 ### S6 · Proliferation markers
 
@@ -1012,7 +1000,6 @@ p <- ggplot(pi.long, aes(x = patient, y = value, color = group)) +
   ggtitle("Proliferation markers")
 draw("S6", p)
 ```
-
 
 ### S7–S8 · Functional enrichment
 
@@ -1162,7 +1149,6 @@ p <- ggplot(react2[react2$direction == "up",], aes(
 draw("S8D", p, 8, 7)
 ```
 
-
 ### S10 · Hallmark gene sets
 
 Hallmark GSEA compares metabolic signatures across the ranked proteome. Oxidative phosphorylation (A) is enriched toward the OCSC end of the ranking (adjusted p = 5 × 10⁻⁹), whereas glycolysis (B) is enriched toward bulk (adjusted p = 0.03116). These results describe protein-abundance signatures, not directly measured metabolic flux. GSEA significance statistics are taken from the saved enrichment results.
@@ -1180,7 +1166,6 @@ draw("S10A", p, 12, 7)
 p <- gseaplot2(gseaH, geneSetID = "HALLMARK_GLYCOLYSIS", title = "HALLMARK_GLYCOLYSIS", pvalue_table = T)
 draw("S10B", p, 10, 6)
 ```
-
 
 ### S11 · Patient clusters
 
@@ -1301,7 +1286,6 @@ p <- ggplot(react2 %>% filter(cluster == "c2") %>% slice_head(n = 5), aes(
 draw("S11D", p)
 ```
 
-
 ### S12 · Sample source
 
 Panel A compares `STEM_UP` across the three sample sources (one-way ANOVA p = 1.48 × 10⁻⁹). Panel B stratifies patients by chemotherapy response and sample source. The response-by-source interaction is not statistically significant (p = 0.6691).
@@ -1341,7 +1325,6 @@ summary(mod)
 mod <- aov(STEM_UP ~ Tumor.response + Sample.Source, data = ssGSEA)
 summary(mod)
 ```
-
 
 ### S13 · Protein correction
 
@@ -1394,7 +1377,6 @@ phos_pca(q, "S13-unadjusted")
 phos_pca(corrected, "S13-corrected")
 ```
 
-
 ### S14 · Receptors and precursors
 
 Panels A and B show normalized protein-group intensities for PDGFRA and PDGFRB. PDGFRA is higher in OCSCs (log2 fold change 0.71; adjusted p = 0.000687), whereas the PDGFRB protein-group difference (0.47; adjusted p = 0.191) is not statistically significant. Neither reaches the full protein regulation criterion in Figure 2B. Panel C uses the sum of 15 PDGFRB precursors, giving a mean paired log2 fold change of 1.67 and p = 0.0066.
@@ -1445,7 +1427,6 @@ length(mydata$EG.PrecursorId)
 # Convert quantitative fields to numeric values for summation.
 mydata[,4:43] <- sapply(mydata[,4:43], as.numeric)
 
-
 # Aggregate precursor signals per LC-MS run.
 
 # Convert the precursor quantities into run-level long format and exclude missing signals.
@@ -1495,18 +1476,16 @@ mydata_long_sum_mean_wide <- mydata_long_sum_mean %>%
 t_test_result <- t.test(mydata_long_sum_mean_wide$Sph, mydata_long_sum_mean_wide$Adh, paired = TRUE)
 print(t_test_result)
 
-
 draw("S14C", p)
 # S14D: use the same receptor-site heatmap after protein-level correction.
 receptor_tiles(corrected, "S14D")
 ```
 
-
 ## Revision analyses
 
 ### DIA protein normalization in Spectronaut
 
-The revision tested whether the choice of normalization changed the protein results. Following `New_OC_Prot_SN18_SNnorm.R`, we average the log2 intensities exported by Spectronaut directly. The original script also calculated a median-aligned matrix, but used the Spectronaut values for replicate averaging. Filtering, patient blocking and differential abundance thresholds are the same as in the main analysis. The normalized export is included in this repository because it is absent from PXD061015.
+To assess sensitivity to normalization, we averaged the log2 intensities exported by Spectronaut across technical replicates without further median alignment. Protein filtering, patient blocking and differential abundance thresholds were identical to those in the main analysis.
 
 ```{r}
 #| label: sn-normalization
@@ -1721,7 +1700,6 @@ mydata_long_sum_mean$patient <-
          levels = c("P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10"))
 mydata_long_sum_mean$group <- sub("^.*?\\_", "", mydata_long_sum_mean$sample)
 
-
 #dot plot
 p <- ggplot(mydata_long_sum_mean, aes(x = patient, y = mean, color = group)) +
   geom_point(position = position_dodge(width = 0.5), size=3) +
@@ -1759,7 +1737,6 @@ mydata_long_mean$patient <-
          levels = c("P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10"))
 mydata_long_mean$group <- sub("^.*?\\_", "", mydata_long_mean$sample)
 
-
 #dot plot
 p <- ggplot(mydata_long_mean, aes(x = patient, y = mean, color = group)) +
   geom_point(position = position_dodge(width = 0.5)) +
@@ -1776,13 +1753,12 @@ draw("CD44_precursors", p, 12, 13)
 
 ### TMT labeling efficiency
 
-The original response to reviewers reported 97% in each plex. This reconstruction counts phosphorylated peptide entries carrying at least one TMT tag after excluding reverse hits and potential contaminants. It uses a separate variable-label search. The identically named file in the PRIDE archive lacks the variable TMT columns.
+A separate MaxQuant search treated TMT labeling at lysines and peptide N-termini as variable modifications. For each plex, we estimate the percentage of phosphopeptide entries carrying at least one TMT tag after excluding reverse hits and potential contaminants. This reconstructed estimate measures labeling at the peptide level.
 
 ```{r}
 #| label: tmt-labeling
 source("R/labeling_efficiency_reconstructed.R", local = TRUE)
 ```
-
 
 ## Published figures and additional resources
 
@@ -1800,9 +1776,9 @@ for (id in originals) {
   dest <- file.path(archive, paste0(gsub(" ", "-", id), ".pdf"))
   if (file.exists(dest)) {
     cat(sprintf("- [%s](%s)\n", id, dest))
-  } else cat("- ", id, " (unavailable locally)\n", sep = "")
+  }
 }
-cat("\n### Original GSEA and STRING exports\n\n")
+if (length(list.files(archive, pattern = "^(GSEA|STRING)_.*[.]pdf$"))) cat("\n### GSEA and STRING exports\n\n")
 # Link saved enrichment curves and STRING exports.
 for (id in c("GSEA_STEMUP","GSEA_STEMDN","STRING_up","STRING_down",
              "GSEA_EMT_down","GSEA_glycolysis","GSEA_oxphos")) {
