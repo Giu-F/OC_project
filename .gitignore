@@ -1,0 +1,19 @@
+# Only reviewed source and documentation belong in this repository.
+/*
+!/data/
+/data/*
+!/data/dia prot/
+/data/dia prot/*
+!/data/dia prot/CD44_precursors_Report.tsv
+!/data/dia prot/CD44_protein_Report.tsv
+!/data/tmt phos/
+/data/tmt phos/*
+!/data/tmt phos/labeling_efficiency.tsv
+!/.gitignore
+!/README.md
+!/OC_paper.qmd
+!/OC_paper.Rproj
+!/R/
+/R/*
+!/R/labeling_efficiency_reconstructed.R
+!/R/prepare_ssgsea.R

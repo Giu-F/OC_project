@@ -1,0 +1,1758 @@
+---
+title: "Quantitative proteomics and phosphoproteomics of ovarian cancer stem cells"
+subtitle: "Paired proteome and phosphoproteome analyses of patient-derived HGSOC cultures"
+format:
+  html:
+    theme: cosmo
+    toc: true
+    toc-depth: 2
+    code-fold: true
+    code-tools: true
+    embed-resources: true
+execute:
+  message: false
+  error: false
+  fig-width: 8
+  fig-height: 5
+---
+
+This report accompanies [Franciosa et al. (2025), *Quantitative Proteomics and Phosphoproteomics Analysis of Patient-Derived Ovarian Cancer Stem Cells*](https://doi.org/10.1016/j.mcpro.2025.100965). Ten patient-derived, treatment-naive high-grade serous ovarian cancer (HGSOC) cultures were profiled in matched adherent (bulk) and spheroid conditions enriched for ovarian cancer stem cells (OCSCs). The aim was to characterize the molecular changes associated with stemness and identify potentially relevant signaling pathways.
+
+The report follows the published figure order. Throughout, log2 fold changes are expressed as OCSCs minus bulk; positive values therefore indicate higher abundance in OCSCs. Expand **Code** to inspect the calculations. The Quarto workflow also exports individual plots as vector PDFs.
+
+## Inputs and conventions
+
+The workflow starts from processed MS-level quantities and annotation tables, rather than from raw LC–MS/MS spectra. The input paths, sample ordering and plotting utilities are defined below. The README describes the data files and software dependencies. Adh and Sph in the analysis code correspond to bulk and OCSCs, respectively.
+
+```{r}
+#| label: inputs
+#| warning: false
+# Use a project-local R library when available.
+if (dir.exists(".work/lib")) .libPaths(c(".work/lib", .libPaths()))
+# Load data import, manipulation, statistics and visualization packages.
+library(data.table)
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(RColorBrewer)
+library(ggbiplot)
+library(limma)
+library(pheatmap)
+library(ggrepel)
+# Fix the random seed for operations such as plot-label placement and jitter.
+set.seed(2025)
+# Resolve the data root; analysis outputs and saved external results are separate.
+root <- Sys.getenv("OC_DATA_DIR", "data")
+dia <- file.path(root, "dia prot")
+tmt <- file.path(root, "tmt phos")
+archived <- file.path("results", "archived")
+out <- "figures"
+dir.create(out, showWarnings = FALSE)
+# Save each figure as a vector PDF and display it in the notebook.
+draw <- function(id, p, w = 8, h = 5) {
+  ggsave(file.path(out, paste0(id, ".pdf")), p, width = w, height = h)
+  if (inherits(p, 'gtable')) { grid::grid.newpage(); grid::grid.draw(p) } else print(p)
+}
+# Centralize heatmap styling; missing measurements are shown in gray.
+heat <- function(id, x, ...) {
+  p <- pheatmap(x, silent = TRUE, border_color = NA, na_col = "grey90", ...)
+  draw(id, p$gtable, 8, 6)
+}
+```
+
+### DIA proteome
+
+The first Spectronaut DIA export provides the log2 protein-group intensities for 40 injections (two technical replicates per biological sample); the second supplies protein annotations and identification counts. Contaminants and entries without a gene annotation are excluded. Each run is median-aligned by subtracting its median and adding the mean of all 40 run medians. Technical replicates are then averaged to obtain 20 patient-by-condition profiles.
+
+Proteins with at least three valid values in each culture condition enter a paired limma model with patient as a fixed effect. Empirical Bayes moderation is performed with limma (`legacy = TRUE`), and p values are adjusted using the Benjamini–Hochberg (BH) procedure. Using the following thresholds (log2 fold change >0.89 or <−0.70, adjusted p ≤0.01), 246 proteins are higher and 349 lower in OCSCs.
+
+```{r}
+#| label: process-dia
+# Import log2 DIA protein-group quantities and the companion annotation report.
+mydata <- as.data.frame(fread(file.path(dia, "20231223_113739_20231025_GF_OC_Prot_dDIA_Report.tsv")))
+newdata <- as.data.frame(fread(file.path(dia, "20241118_135212_20231025_GF_OC_Prot_dDIA_Report.tsv")))
+# Join annotation fields without changing the quantified protein groups.
+mydata <- left_join(
+  mydata,
+  newdata %>% dplyr::select(
+    PG.ProteinGroups,
+    PG.Genes,
+    PG.ProteinDescriptions,
+    PG.ProteinNames,
+    PG.FastaFiles,
+    `PG.NrOfStrippedSequencesIdentified (Experiment-wide)`,
+    `PG.NrOfModifiedSequencesIdentified (Experiment-wide)`,
+    `PG.NrOfPrecursorsIdentified (Experiment-wide)`
+  ),
+  by = c("PG.ProteinGroups", "PG.Genes", "PG.ProteinDescriptions", "PG.FastaFiles")
+)
+
+# Arrange annotation columns before the 40 run-level intensities.
+mydata <- mydata[, c(1:4, 45:48, 5:44)]
+
+# Retain protein groups assigned to the human FASTA database.
+
+mydata <- mydata[mydata$PG.FastaFiles == "Human_UP_2023-03",]
+mydata <- mydata[,-4]
+#6782 ids
+
+# Exclude protein groups without a gene symbol.
+mydata <- mydata[mydata$PG.Genes != "",]
+#6780 ids
+
+
+
+# Simplify run names to patient, culture condition and injection suffix.
+colnames(mydata) <- sub("^.*?\\Prot_", "", colnames(mydata))
+colnames(mydata) <- sub("F2_", "", colnames(mydata))
+colnames(mydata) <- sub(".raw.PG.Log2Quantity", "", colnames(mydata))
+raw <- mydata
+# Median-align each run, then restore the common intensity scale using the mean run median.
+sampleMed <- apply(mydata[,8:47], 2, median, na.rm = TRUE)
+meanMed <- mean(sampleMed, na.rm = TRUE)
+norm <- t(t(mydata[,8:47]) - sampleMed)
+norm <- as.data.frame(norm + meanMed)
+norm <- cbind(mydata[,1:7], norm)
+# Average the two log2 technical injections per patient and culture condition.
+sample_group <- sub("_01.*", "", colnames(norm[,8:47]))
+sample_group <- sub("_02.*", "", sample_group)
+sample_group <- factor(sample_group)
+average <-
+  as.data.frame(t(apply(norm[, 8:47], 1, function(x) {
+    tapply(x, sample_group, function (y)
+      mean(y, na.rm = TRUE))
+  })))
+average <- cbind(norm[,1:7], average)
+
+# Build a fixed paired column order: P1_Adh, P1_Sph, ..., P10_Adh, P10_Sph.
+patients <- paste0("P", 1:10)
+adh <- paste0(patients, "_Adh")
+sph <- paste0(patients, "_Sph")
+samples <- as.vector(rbind(adh, sph))
+# Use sample names because the sort order of P1 and P10 depends on locale.
+average <- average[, c(names(average)[1:7], samples)]
+avg <- average
+stopifnot(identical(names(avg)[8:27], samples))
+# Keep the normalized protein matrix for subsequent protein-level phosphosite correction.
+x <- as.matrix(avg[samples])
+rownames(x) <- avg$PG.ProteinGroups
+col_adh <- seq(8, ncol(average), by = 2)
+col_sph <- seq(9, ncol(average), by = 2)
+# Require at least three observed protein abundances in each condition; retain NAs.
+filtered <-
+  average[rowSums(!is.na(average[, col_adh])) >= 3 &
+            rowSums(!is.na(average[, col_sph])) >= 3, 1:27]
+# Derive patient and condition factors from the sample names.
+patient <- sub("\\_.*", "", colnames(filtered[,8:27]))
+
+patient <-
+  factor(patient,
+         levels = c("P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10"))
+
+group <- sub("^.*?\\_", "", colnames(filtered[,8:27]))
+
+group <- factor(group, levels = c("Adh", "Sph"))
+
+# Include patient as a fixed effect to account for paired cultures; Adh is the reference.
+design <- model.matrix(~ patient + group)
+colnames(design) <- gsub("patient", "", colnames(design))
+colnames(design) <- gsub("group", "", colnames(design))
+# Fit a linear model to each protein group using the available measurements.
+fit <- lmFit(filtered[,8:27], design)
+# Moderate residual variances across proteins with the classical empirical Bayes estimator.
+fit2 <- eBayes(fit, legacy = TRUE)
+# Extract the Sph minus Adh contrast without reordering; topTable applies BH correction.
+tab <- topTable(fit2,
+                n = Inf,
+                coef = "Sph",
+                sort.by = "none")
+
+
+# Combine statistics with annotation and classify differential abundance using both cutoffs.
+limma <- cbind(filtered[,1:7], tab)
+limma <- limma %>%
+  mutate(
+    Sph.vs.Adh = case_when(
+      logFC > 0.89 & adj.P.Val <= 0.01 ~ "Up-regulated",
+      logFC < -0.7 & adj.P.Val <= 0.01 ~ "Down-regulated",
+      TRUE ~ "Unchanged"
+    )
+  )
+
+# Keep the normalized measurements, annotations and model statistics together.
+limma <- cbind(filtered, limma[,8:14])
+prot <- limma
+# Check expected dimensions and classification counts before downstream analyses.
+stopifnot(nrow(avg) == 6780, nrow(prot) == 6558,
+          sum(prot$Sph.vs.Adh == "Up-regulated") == 246,
+          sum(prot$Sph.vs.Adh == "Down-regulated") == 349)
+table(prot$Sph.vs.Adh)
+```
+
+### TMT phosphoproteome
+
+The TMT analysis begins with the log2-transformed, Perseus-expanded MaxQuant phosphosite table from the match-between-runs (MBR) search. The matching evidence file provides the precursor m/z annotation. Entries without gene names, reverse hits and contaminants are removed. The reference channels are excluded and the last two sample channels are reordered to match the labeling scheme for P10.
+
+Phosphosite entries with localization probability ≥0.75 undergo quantile normalization, followed by the paired limma model across patients. All 9,918 localized entries are retained for the model, with the available measurements determining each site's estimable contrast. Using log2 fold change ≥0.83 or ≤−0.76 and BH-adjusted p ≤0.01, 519 entries are more abundant and 484 less abundant in OCSCs. These are site/multiplicity entries, so a site may appear more than once.
+
+```{r}
+#| label: process-tmt
+# Import the expanded phosphosite table and the matching evidence IDs and precursor m/z.
+mydata <- as.data.frame(fread(file.path(tmt, "Log2_exp_Phospho(STY)Sites.txt")))
+evidence <- as.data.frame(fread(file.path(tmt, "evidence.txt"), select = c("id","m/z")))
+# Attach precursor m/z using the best-PEP evidence identifier.
+mydata <- left_join(mydata, evidence, by = c("Best PEP evidence ID" = "id"))
+
+# Filter site entries and remove unused columns.
+
+# Exclude site entries without a gene annotation.
+mydata <- mydata[!mydata$`Gene names` == "",]
+
+# Exclude potential contaminants.
+mydata <- mydata[!mydata$`Potential contaminant` == "+",]
+
+# Exclude reverse-database hits.
+mydata <- mydata[!mydata$Reverse == "+",]
+
+# Remove the 11th (reference) channel from each plex.
+mydata <- mydata[,!grepl("11", colnames(mydata))]
+
+# Discard columns that contain no measurements.
+mydata <- mydata[,colSums(is.na(mydata)) < nrow(mydata)]
+
+# Discard columns containing empty-string values.
+mydata <- mydata[,colSums(mydata == "") == 0]
+
+# Map reporter-ion channels to their biological samples.
+
+# Define the culture conditions for the 20 sample channels.
+condition <- rep(c("Adh", "Sph"), 10)
+
+# Assign each pair of channels to one of the ten patients.
+subject <- c(rep("P1", 2), rep("P2", 2), rep("P3", 2), rep("P4", 2), rep("P5", 2), rep("P6", 2), rep("P7", 2), rep("P8", 2), rep("P9", 2), rep("P10", 2))
+
+# Apply patient-condition identifiers to the quantitative columns.
+colnames(mydata)[1:20] <- paste(subject, condition, sep = "_")
+
+# Correct the labels of the two P10 channels according to the labeling scheme.
+colnames(mydata)[19:20] <- colnames(mydata)[20:19]
+
+# Reorder the P10 channels to preserve the Adh/Sph sample order.
+mydata <- mydata[,c(1:18, 20, 19, 21:49)]
+rawp <- mydata
+# Keep confidently localized phosphosite entries (localization probability >= 0.75).
+localized <- subset(rawp, `Localization prob` >= 0.75)
+# Quantile-normalize the 20 sample columns; retain missing measurements and site annotations.
+qb <- limma::normalizeQuantiles(localized[,1:20])
+qb <- cbind(qb, localized[,21:49])
+# Store the normalized phosphosite matrix for receptor plots and protein-level correction.
+q <- as.matrix(qb[,1:20])
+# Fit a patient-blocked model for the spheroid versus adherent contrast.
+design <- model.matrix(~ subject + condition)
+colnames(design) <- gsub("subject", "", colnames(design))
+colnames(design) <- gsub("condition", "", colnames(design))
+
+# Estimate differential phosphorylation for each expanded site/multiplicity entry.
+fit <- lmFit(qb[,1:20], design)
+#fit <- lmFit(norm[,1:20], design)
+
+# Moderate variances and extract the condition coefficient with BH-adjusted p values.
+fit2 <- eBayes(fit, legacy = TRUE)
+tab <- topTable(fit2, n = Inf, coef = "Sph", sort.by = "none")
+# Attach model statistics and classify entries using the phosphosite-specific cutoffs.
+limma <- cbind(qb,tab)
+limma <- limma %>%
+  mutate(
+    Sph.vs.Adh = case_when(
+      logFC >= 0.83 & adj.P.Val <= 0.01 ~ "Up-regulated",
+      logFC <= -0.76 & adj.P.Val <= 0.01 ~ "Down-regulated",
+      TRUE ~ "Unchanged"
+    )
+  )
+# Create gene-residue labels; multiplicity remains in a separate annotation column.
+aap <- paste(limma$`Amino acid`, limma$Position, sep = "")
+limma$Gene <- gsub(";.*", "", limma$`Gene names`)
+limma$gene_site <- paste(limma$Gene, aap, sep = "_")
+phos <- limma
+# Check the number of localized and differentially abundant entries.
+stopifnot(nrow(rawp) == 13489, nrow(phos) == 9918,
+          sum(phos$Sph.vs.Adh == "Up-regulated") == 519,
+          sum(phos$Sph.vs.Adh == "Down-regulated") == 484)
+table(phos$Sph.vs.Adh)
+```
+
+## Figure 1 | Profiling depth and stemness
+
+Figure 1 establishes the experimental model and its proteomic coverage, then tests whether the spheres show a stemness-associated molecular signature. The analyses below summarize proteomic coverage (C) and the enrichment of stem-cell signatures (E). Cell morphology, experimental workflow and qRT-PCR are shown in the paper.
+
+### C · Identifications
+
+The counts below summarize the cleaned proteome and phosphoproteome before differential abundance analysis. In total, the dataset includes 6,780 protein groups, 13,489 phosphosite entries, 9,918 confidently localized entries and 3,781 distinct phosphoprotein gene-name annotations. The phosphoproteomic counts refer to expanded site entries, not necessarily distinct residue positions.
+
+```{r}
+#| label: identification-counts
+# Summarize total protein groups, expanded phosphosite entries and localized entries.
+depth <- data.frame(stage = c("Protein groups", "Phosphosites", "Localized sites", "Phosphoproteins"),
+                    n = c(nrow(avg), nrow(rawp),
+                          nrow(localized), length(unique(rawp$`Gene names`))))
+# Display the coverage counts as a compact table; gene names are counted as annotated.
+knitr::kable(depth)
+```
+
+### 1E · Stem-cell gene sets
+
+To assess stemness at the proteome level, protein groups are ranked by the signed limma log2 fold change, retaining the first gene symbol and the highest-ranked entry for duplicate symbols. The Boquest stem-cell gene sets are taken from MSigDB 7.5.1. Gene set enrichment analysis (GSEA) shows positive enrichment of `BOQUEST_STEM_CELL_UP` in OCSCs (adjusted p = 7.95 × 10⁻⁴) and negative enrichment of `BOQUEST_STEM_CELL_DN` (adjusted p = 0.00205).
+
+The running enrichment scores are calculated from the ranked proteins and MSigDB gene-set membership. Permutation-derived significance statistics are taken from the saved GSEA results.
+
+```{r}
+#| label: boquest
+#| fig-width: 10
+#| fig-height: 6
+library(enrichplot)
+# Prepare one signed fold-change ranking for the proteome gene sets.
+mydata <- prot
+# Use the first gene symbol in each protein group.
+mydata$Gene <- gsub(";.*", "", mydata$PG.Genes)
+geneList <- mydata$logFC
+names(geneList) <- mydata$Gene
+# Remove missing fold changes, then rank from OCSC-enriched to bulk-enriched.
+geneList <- geneList[!is.na(geneList)]
+geneList <- sort(geneList, decreasing = TRUE)
+# Retain the highest-ranked entry if a gene symbol occurs more than once.
+geneList <- geneList[!duplicated(names(geneList))]
+# Load the MSigDB 7.5.1 gene-set memberships.
+members <- read.delim(file.path(root, "dia prot", "msigdb_7.5.1.tsv"))
+# Assemble a GSEA result object from the ranking, membership and saved significance statistics.
+restore_gsea <- function(tab, ids) {
+  # Read the enrichment results and select the requested gene sets.
+  z <- read.delim(file.path(archived, paste0("gsea_", tab, ".txt")))
+  z <- z[match(ids, z$ID), ]
+  rownames(z) <- z$ID
+  sets <- split(members$human_gene_symbol, members$gs_name)[ids]
+  # Compute the weighted running enrichment score and verify set size and score.
+  for (id in ids) {
+    hit <- names(geneList) %in% sets[[id]]
+    # Weight gene-set hits by absolute fold change; misses decrement uniformly.
+    w <- abs(geneList) * hit
+    es <- cumsum(w / sum(w) - (!hit) / sum(!hit))
+    stopifnot(sum(hit) == z[id, "setSize"],
+              abs(es[which.max(abs(es))] - z[id, "enrichmentScore"]) < 1e-6)
+  }
+  # Create the object required by enrichplot, retaining permutation-derived statistics.
+  methods::new("gseaResult", result = z, geneSets = sets, geneList = geneList,
+               params = list(exponent = 1))
+}
+# Display the Boquest stem-cell UP and DOWN gene-set enrichment curves.
+gseaC2 <- restore_gsea("C2_CGP", c("BOQUEST_STEM_CELL_UP", "BOQUEST_STEM_CELL_DN"))
+p_up <- gseaplot2(gseaC2, geneSetID = "BOQUEST_STEM_CELL_UP", title = "BOQUEST_STEM_CELL_UP", pvalue_table = T)
+p_dn <- gseaplot2(gseaC2, geneSetID = "BOQUEST_STEM_CELL_DN", title = "BOQUEST_STEM_CELL_DN", pvalue_table = T)
+draw("1E-UP", p_up, 10, 6)
+draw("1E-DN", p_dn, 10, 6)
+```
+
+## Figure 2 | Paired proteome
+
+This figure characterizes the proteome changes associated with spheroid culture across the ten matched patient models. A paired analysis controls for between-patient differences. The following panels examine overall proteome variation (A), differential abundance (B), individual patient fold changes (C) and condition-specific detection (E).
+
+### A · Principal components
+
+PCA is based on the 5,536 protein groups quantified in all 20 profiles, using centered but unscaled log2 abundances. PC1 explains 34.2% of the variance and separates bulk cells from OCSCs, whereas PC2 (21.0%) primarily captures interpatient variation. Each point represents a patient-by-condition profile; the green and orange groups are bulk and OCSCs, respectively.
+
+```{r}
+#| label: protein-pca
+average <- avg[,1:27]
+# Assign patient and condition labels from the 20 averaged profiles.
+patient <- sub("\\_.*", "", colnames(average[,8:27]))
+patient <-
+  factor(patient,
+         levels = c("P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10"))
+
+group <- sub("^.*?\\_", "", colnames(average[,8:27]))
+group <- factor(group, levels = c("Adh", "Sph"))
+
+# Use complete protein profiles across all 20 samples for PCA.
+nona <- na.omit(average[,8:27])
+# The complete-case matrix contains 5,536 protein groups.
+
+# Transpose so that rows represent samples and columns represent proteins.
+nonat <- t(nona)
+
+# Center each protein but do not scale to unit variance.
+data.pr <- prcomp(nonat, center = T, scale = F)
+
+# Plot sample scores, using condition for color and patient for labels.
+library(ggbiplot)
+library(ggrepel)
+p <- ggbiplot(
+  data.pr,
+  var.axes = F,
+  obs.scale = 2,
+  var.scale = 0,
+  groups = group,
+  ellipse = F
+) +
+  geom_point(aes(colour = group), size = 4) +
+  scale_color_brewer(palette = "Set2") +
+  geom_text_repel(aes(label = patient), size = 4, box.padding = 0.5, max.overlaps = Inf) +
+  theme_light(base_size = 12)
+draw("2A", p)
+```
+
+### B · Differential abundance
+
+The volcano plot displays the signed log2 fold change and −log10(BH-adjusted p value) for the 6,558 eligible protein groups. Orange indicates proteins classified as higher in OCSCs (246), green those higher in bulk (349), and gray the remaining proteins. The 30 most extreme moderated t statistics in each regulated direction are labeled.
+
+The differential abundance classes are defined by log2 fold change >0.89 or <−0.70 and adjusted p ≤0.01. GPNMB (log2 fold change 4.73; adjusted p = 1.68 × 10⁻⁷) and CHI3L1 (3.16; adjusted p = 1.75 × 10⁻⁶) are prominent OCSC-enriched markers.
+
+```{r}
+#| label: protein-volcano
+# Use the protein-group results from the paired limma fit.
+limma <- prot
+
+# Select the 30 most extreme moderated t statistics in each regulated direction for labeling.
+top <- limma[limma$Sph.vs.Adh == "Up-regulated", ]
+bottom <- limma[limma$Sph.vs.Adh == "Down-regulated", ]
+top <- top[order(top$t, decreasing = T), ]
+bottom <- bottom[order(bottom$t, decreasing = F), ]
+top30 <- head(top, 30)
+bottom30 <- head(bottom, 30)
+top_genes <- rbind(top30, bottom30)
+
+# Set a fixed order for the abundance-class legend.
+limma$Sph.vs.Adh <- factor(limma$Sph.vs.Adh, levels = c("Up-regulated", "Down-regulated", "Unchanged"))
+
+# Display signed log2 fold changes against -log10 adjusted p values.
+p <- ggplot(data = limma, aes(x = logFC, y = -log(adj.P.Val, 10))) +
+  geom_point(
+    aes(color = Sph.vs.Adh, alpha = Sph.vs.Adh),
+    shape = 16,
+    size = 2
+  ) +
+  scale_color_manual(values = c("#FC8D62","#66C2A5","lightgrey")) +
+  scale_alpha_manual(values = c(0.9, 0.9, 0.5)) +
+  geom_text_repel(
+    data = top_genes,
+    aes(
+      x = logFC,
+      y = -log(adj.P.Val, 10),
+      label = PG.Genes
+    ),
+    max.overlaps = Inf,
+    size = 2,
+    box.padding = 0.4
+  ) +
+  # Add the adjusted-p reference line and vertical fold-change guides.
+  geom_hline(
+    yintercept = -log10(0.01),
+    linetype = "dotted",
+    col = "black",
+    linewidth = 1
+  ) +
+  geom_vline(
+    xintercept = c(-0.62, 0.87),
+    linetype = "dotted",
+    col = "black",
+    linewidth = 1
+  ) +
+  xlab(label = "Log2FC_Sph.vs.Adh") +
+  ylab(label = "-Log10_adj.P.Val") +
+  theme_light(base_size = 12)
+draw("2B", p, 9, 7)
+```
+
+### C · Within-patient changes
+
+For each patient, the log2 abundance in bulk cells is subtracted from the corresponding value in OCSCs. The heatmap visualizes the 476 regulated protein groups with complete fold-change profiles across all ten patients, using hierarchical clustering. It illustrates the consistency of the stemness-associated changes while retaining individual variation. Blue indicates higher abundance in OCSCs and red indicates higher abundance in bulk, according to the plotted scale.
+
+```{r}
+#| label: protein-fold-changes
+# Extract per-patient normalized protein intensities from the fitted protein set.
+filtered <- prot[,1:27]
+Adh <- filtered[,adh]
+Sph <- filtered[,sph]
+names(Adh) <- names(Sph) <- patients
+# Calculate Sph minus Adh on the log2 scale independently for each patient.
+fc <- Sph - Adh
+rownames(fc) <- filtered$PG.ProteinGroups
+# Restrict to classified regulated proteins and complete patient fold-change profiles.
+fc_reg <- fc[limma$Sph.vs.Adh != "Unchanged",]
+fc_reg <- na.omit(fc_reg)
+
+# Use a symmetric heatmap scale centered at zero fold change.
+breaks <- seq(-3, 3, length.out = 101)
+
+heat("2C", fc_reg,
+         color = colorRampPalette(brewer.pal(n = 9, name = "RdBu"))(100),
+         breaks = breaks,
+         show_rownames = F)
+```
+
+
+### E · Condition-specific proteins
+
+This complementary analysis identifies proteins not detected in any of the ten samples of one condition but detected in at least five samples of the other. This yields 11 OCSC-exclusive and 34 bulk-exclusive proteins, including MGP among the former. Missing values are assigned zero for visualization only; an undetected MS signal is not proof of biological absence.
+
+```{r}
+#| label: presence-absence
+# Identify the paired bulk and OCSC columns in the averaged matrix.
+col_adh <- seq(8, ncol(average), by = 2)
+col_sph <- seq(9, ncol(average), by = 2)
+
+# Select entries detected in at least five OCSC samples and none of the bulk samples.
+Sph.only <-
+  average[rowSums(is.na(average[, col_adh])) == 10 &
+            rowSums(is.na(average[, col_sph])) <= 5, ]
+Sph.only$presence <- "Sph"
+
+# Apply the complementary criterion for bulk-specific detection.
+Adh.only <-
+  average[rowSums(is.na(average[, col_adh])) <= 5 &
+            rowSums(is.na(average[, col_sph])) == 10, ]
+Adh.only$presence <- "Adh"
+
+# Combine condition-exclusive entries and preserve group order in the heatmap.
+only.in.one.group <- rbind(Sph.only, Adh.only)
+rownames(only.in.one.group) <- only.in.one.group$PG.Genes
+hm <- only.in.one.group[, c(col_adh, col_sph)]
+breaks <- seq(min(hm, na.rm=T), max(hm, na.rm=T), length.out = 101)
+# Use zero only as a display value for non-detected entries, not for statistical imputation.
+hm[is.na(hm)] <- 0
+
+# Annotate columns by culture condition and assign the bulk/OCSC color palette.
+group <- sub(".*\\_", "", colnames(hm))
+group <- as.data.frame(group)
+rownames(group) <- colnames(hm)
+
+ann_colors <- list(
+  group = c(Sph = "#FC8D62", Adh = "#66C2A5")
+)
+
+library(pheatmap)
+library(RColorBrewer)
+heat("2E", hm,
+         color = colorRampPalette(brewer.pal(n = 9, name = "Blues"))(100),
+         annotation_col = group,
+         cluster_cols = F,
+         annotation_colors = ann_colors,
+         breaks = breaks)
+```
+
+
+## Figure 3 | Stemness during reprogramming
+
+The OCSC-associated protein signature is examined in an independent pluripotency-transition dataset and summarized through protein interaction networks. These analyses provide biological context for the protein changes observed in Figure 2.
+
+### A · Yang et al.
+
+The `STEM_UP` signature combines proteins higher in OCSCs with proteins detected exclusively in OCSCs. Single-sample GSEA (ssGSEA) scores from the Yang et al. mouse embryonic stem-cell proteome are plotted across the naïve-to-primed transition (0–72 hours). Individual replicates are shown as points and group means as red squares. The `STEM_UP` score decreases significantly over time (one-way ANOVA, p <2 × 10⁻¹⁶), consistent with loss of the stemness-associated score during this transition.
+
+The GenePattern ssGSEA output is used as input for the time-course analysis. The expression matrices and gene signatures for ssGSEA are prepared by `R/prepare_ssgsea.R`.
+
+```{r}
+#| label: yang
+# Read external ssGSEA output and transpose it to one row per sample.
+scores <- function(folder, file) {
+  z <- read.delim(file.path(root, folder, file), row.names = 1, check.names = FALSE)
+  as.data.frame(t(as.matrix(z)))
+}
+# Import the Yang et al. time course; order the groups chronologically.
+yang <- scores("Mann", "ssGSEA_Yang.txt")
+ssGSEA <- yang
+ssGSEA$group <- factor(sub("_.*", "", rownames(yang)),
+                       levels = c("t0","t05","t1","t6","t12","t24","t36","t48","t72"))
+# Retain time-course scores for the additional signatures in Supplementary Figure 5.
+yang_scores <- ssGSEA
+# Plot individual replicates and the mean score for each time point.
+p <- ggplot(ssGSEA, aes(x = group, y = STEM_UP)) +
+  geom_point(color = "black", fill = "lightblue", shape = 21, size = 5) +
+  stat_summary(fun = mean, geom = "point", color = "red", size = 4, shape = 15) +
+  theme_minimal(base_size = 14) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+draw("3A", p)
+
+# Test for differences among time points with a one-way ANOVA.
+summary(aov(STEM_UP ~ group, data = ssGSEA))
+```
+
+### B–C · STRING networks
+
+The networks summarize proteins belonging to selected enriched GO terms and pathways. The OCSC and bulk input lists contain 42 and 65 entries, respectively. Figure 3B emphasizes extracellular matrix remodeling and lysosomal proteins in OCSCs; Figure 3C emphasizes adhesion and membrane-associated proteins in bulk cultures. The gene lists used for STRING are summarized below. Network diagrams were generated using STRING and Cytoscape and are available with the published figures.
+
+```{r}
+#| label: string-input
+# Count the OCSC and bulk gene-list entries used as STRING network inputs.
+data.frame(network = c("OCSCs", "Bulk"),
+           genes = sapply(c("string-up","string-down"), function(s) nrow(read.delim(file.path(dia, paste0(s, ".txt"))))))
+```
+
+## Figure 4 | Chemotherapy response
+
+The `STEM_UP` signature is evaluated in the independent Chowdhury et al. FFPE proteomics cohort (158 HGSOC patients). Patient-level ssGSEA scores are joined to clinical annotations and compared between chemotherapy-refractory and sensitive tumors. The boxplots show higher STEM_UP scores in refractory tumors.
+
+The unadjusted comparison uses a two-sided Welch t test (p = 0.02638). The equal-variance t test gives p = 0.02394. Sample-source-specific variation is examined in Supplementary Figure 12.
+
+```{r}
+#| label: chowdhury
+# Read the patient-level FFPE ssGSEA scores and clinical annotations.
+folder <- "Chowdhury"
+ffpe <- scores(folder, "ssGSEA_mean-patient.txt")
+ann <- read.delim(file.path(root, folder, "FFPE_clinical.txt"), colClasses = "character")
+# Keep one set of response and sample-source annotations per patient.
+ann <- unique(ann[c("Patient.ID", "Tumor.response", "Sample.Source")])
+stopifnot(!anyDuplicated(ann$Patient.ID))
+# Join clinical annotations by patient ID and verify no patients are lost.
+cohort <- merge(ffpe, ann, by.x = "row.names", by.y = "Patient.ID")
+stopifnot(nrow(cohort) == nrow(ffpe))
+# Compare refractory and sensitive patients using both Welch and equal-variance t tests.
+tests <- sapply(c(Welch = FALSE, Student = TRUE), function(equal)
+  t.test(STEM_UP ~ Tumor.response, cohort, var.equal = equal)$p.value)
+print(tests)
+stopifnot(round(tests["Welch"], 5) == .02638)
+# Save the patient cohort for the sample-source analysis and display the response groups.
+ssGSEA <- cohort
+p <- #Refractory vs Sensitive
+ggplot(ssGSEA, aes(x = Tumor.response, y = STEM_UP, fill = Tumor.response)) +
+  geom_boxplot(alpha = 0.7) +
+  geom_jitter(width = 0.2, size = 1.5) +
+  scale_fill_brewer(palette = "Accent") +
+  theme_minimal()
+draw("4", p)
+```
+
+## Figure 5 | Phosphoproteome
+
+The phosphoproteome analysis examines signaling changes associated with the sphere condition, with a specific focus on PDGF receptors. The analyses include differential phosphosite abundance (A), within-patient receptor phosphorylation changes (B) and kinase activity inference (D).
+
+### A–B · PDGF receptor phosphorylation
+
+**A. Differential phosphorylation.** The paired model identifies 519 phosphosite entries higher and 484 lower in OCSCs (1,003 total). Phosphosite entries are classified using log2 fold change ≤−0.76 or ≥0.83 and adjusted p ≤0.01.
+
+**B. Patient-level receptor phosphorylation.** The highlighted entries are PDGFRA S767 at multiplicities 1 and 2, and PDGFRB Y751. The five gray cells for PDGFRA S767 multiplicity 2 denote missing observations in TMT1 (P1–P5), not zero changes. The two S767 entries represent different phosphorylation multiplicities, not two distinct residue positions.
+
+```{r}
+#| label: phospho
+
+
+# Verify that the phosphosite abundance classes follow the specified statistical criteria.
+stopifnot(with(phos, all((logFC >= .83 & adj.P.Val <= .01) ==
+                           (Sph.vs.Adh == "Up-regulated"), na.rm = TRUE)),
+          with(phos, all((logFC <= -.76 & adj.P.Val <= .01) ==
+                           (Sph.vs.Adh == "Down-regulated"), na.rm = TRUE)))
+limma <- phos
+# Identify upregulated PDGF receptor phosphorylation entries for highlighting.
+PDGFR <- limma[grepl("PDGFR", limma$'Gene names'),]
+PDGFR <- PDGFR[PDGFR$Sph.vs.Adh == "Up-regulated",]
+
+# Set the plotting order of the three differential abundance classes.
+limma$Sph.vs.Adh <-
+  factor(limma$Sph.vs.Adh,
+         levels = c("Up-regulated", "Down-regulated", "Unchanged"))
+# Build the phosphoproteome volcano plot using the adjusted p values and log2 fold changes.
+p <- ggplot(data = limma, aes(x = logFC, y = -log(adj.P.Val, 10))) +
+  geom_point(
+    aes(color = Sph.vs.Adh, alpha = Sph.vs.Adh),
+    shape = 16,
+    size = 2
+  ) +
+  scale_color_manual(values = c("#FC8D62","#66C2A5","#B3B3B3")) +
+  scale_alpha_manual(values = c(0.9, 0.9, 0.5)) +
+  geom_point(
+    data = PDGFR,
+    aes(x = logFC, y = -log(adj.P.Val, 10)),
+    shape = 15, # Square shape
+    size = 3,
+    color = "black"
+  ) +
+  geom_text_repel(
+    #data = top_sites,
+    data = PDGFR,
+    aes(
+      x = logFC,
+      y = -log(adj.P.Val, 10),
+      label = gene_site
+    ),
+    max.overlaps = Inf,
+    size = 4,
+    box.padding = 0.4
+  ) +
+  # Add statistical and fold-change reference guides to the plot.
+  geom_hline(
+    yintercept = -log10(0.01),
+    linetype = "dotted",
+    col = "black",
+    linewidth = 1
+  ) +
+  geom_vline(
+    xintercept = c(-0.71, 0.84),
+    linetype = "dotted",
+    col = "black",
+    linewidth = 1
+  ) +
+  xlab(label = "Log2FC_Sph.vs.Adh") +
+  ylab(label = "-Log10_adj.P.Val") +
+  theme_light(base_size = 12)
+draw("5A", p, 9, 7)
+
+# Select the regulated PDGFRA/PDGFRB site-multiplicity entries for the patient heatmap.
+sites <- which(phos$Gene %in% c("PDGFRA","PDGFRB") & phos$Sph.vs.Adh == "Up-regulated")
+# Reusable patient-level receptor heatmap for uncorrected or protein-corrected site abundances.
+receptor_tiles <- function(m, id) {
+  # Compute matched Sph minus Adh fold changes for each patient.
+  fc <- as.data.frame(m[,sph] - m[,adh])
+  names(fc) <- patients
+  # Keep residue and multiplicity identifiers separate before reshaping to long format.
+  PDGFR <- cbind(fc[sites, ], phos[sites, c("gene_site","Multiplicity")])
+  PDGFR <- reshape2::melt(PDGFR, id.vars = c("gene_site","Multiplicity"))
+  PDGFR$Multiplicity <- gsub("_", "", PDGFR$Multiplicity)
+  PDGFR$id <- paste0(PDGFR$gene_site, "_", PDGFR$Multiplicity)
+
+  # Order patient rows and use site/multiplicity labels as the columns.
+  PDGFR <- PDGFR[order(PDGFR$variable, decreasing = T),]
+  PDGFR$variable <- factor(PDGFR$variable, levels = unique(PDGFR$variable))
+
+  # Draw signed fold changes with zero as the color midpoint; missing tiles remain gray.
+  p <- ggplot(PDGFR, aes(x = id, y = variable, fill = value)) +
+    geom_tile(color = "black") +
+    scale_fill_gradient2(
+      low = "blue", high = "red", mid = "white",
+      midpoint = 0,
+      name = "Log2 fold-change Sph vs Adh"
+    ) +
+    geom_text(aes(label = round(value, 2)), size = 3) +
+    theme_minimal(base_size = 14) +
+    xlab("") +
+    ylab("") +
+    theme(
+      axis.text.x = element_text(angle = 45, hjust = 1),
+      panel.grid = element_blank()
+    )
+  draw(id, p)
+}
+receptor_tiles(q, "5B")
+```
+
+### D · RoKAI activity estimates
+
+RoKAI infers kinase activity from changes in the phosphorylation of known substrates and their network context. Kinase activity estimates are filtered to nominal p ≤0.05 and at least three substrates. The 22 displayed kinases comprise 21 positive activity scores and one negative score (CDK2). Several positive scores correspond to pathways downstream of PDGFR, including AKT, PKC/PKD and ROCK signaling.
+
+PDGFRB itself has a positive RoKAI Z score (1.72) but does not meet the displayed significance/substrate criteria (p = 0.086; one substrate). Thus the inference is complementary to the receptor phosphosite and immunoblot evidence, rather than a statistically significant direct RoKAI hit for PDGFRB.
+
+```{r}
+#| label: kinase
+#| fig-width: 11
+#| fig-height: 6
+# Read RoKAI kinase activity predictions from the phosphoproteomic analysis.
+RoKAI <- read.csv(file.path(tmt, "kinase_table.csv"))
+# Require nominal p <= 0.05 and at least three annotated substrates.
+RoKAI <- RoKAI[RoKAI$PValue<=0.05,]
+RoKAI <- RoKAI[RoKAI$NumSubs>=3,]
+
+library(khroma)
+# Order kinases by activity Z score and label each bar with its substrate count.
+p <- ggplot(data = RoKAI, aes(x = reorder (Name,-ZScore), y = ZScore)) +
+  geom_bar(stat = "identity", aes(fill = ZScore), color = "black") +
+  geom_text(aes(label = NumSubs),
+            vjust = 1.3,
+            size = 3) +
+  scale_fill_sunset() +
+  theme_bw(base_size = 14) +
+  scale_y_continuous(limits = c(-6, 6)) +
+  xlab("Kinase name") +
+  theme(axis.text.x = element_text(
+    angle = 70,
+    vjust = 1,
+    hjust = 1,
+    color = "black"
+  ))
+draw("5D", p, 11, 6)
+```
+
+
+## Figure 6 | Sphere formation
+
+The final experimental figure evaluates sphere formation in primary OC1 and OC9 cultures treated with axitinib or imatinib mesylate. Treatment results in a dose-dependent reduction in sphere formation efficiency, supporting a role for PDGFR-associated signaling in stemness. Because both compounds target multiple kinases, the assays do not establish PDGFR-specific causality on their own.
+
+The sphere formation assays are shown in the publication.
+
+## Supplementary analyses
+
+The following analyses expand on the main figures with additional characterization of MS coverage, protein markers, functional enrichment, patient heterogeneity, clinical sample source and receptor phosphorylation.
+
+### S1 · Coverage
+
+Panel A reports protein-group coverage per patient and condition, averaged across two technical injections (mean ± SD). Mean per-run coverage was approximately 6,326 protein groups in bulk and 6,202 in OCSCs. Panel B shows the total and confidently localized phosphosite entries per TMT plex. Panel C shows the overlap of localized phosphosite entries: 1,397 TMT1-only, 6,845 shared and 1,676 TMT2-only entries.
+
+```{r}
+#| label: coverage
+# S1A: count observed protein-group quantities in each individual DIA injection.
+mydata <- raw
+id <- as.data.frame(nrow(mydata) - colSums(is.na(mydata[, c(8:47)])))
+colnames(id)[1] = "Number_of_IDs"
+id$run <- rownames(id)
+rownames(id) <- NULL
+id$sample <- substr(id$run, 1, nchar(id$run) -3)
+
+
+# Summarize identification counts across the technical injections (mean and SD).
+Id <- id %>% group_by(sample) %>% summarise(
+  mean = mean(Number_of_IDs, na.rm = T),
+  st.dev = sd(Number_of_IDs, na.rm = T)
+)
+Id$mean <- as.numeric(format(round(Id$mean, 0), nsmall = 0))
+
+# Extract patient ID from the sample name.
+Id$patient <- sub("\\_.*", "", Id$sample)
+# Set the patient order for the grouped plot.
+Id$patient <-
+  factor(Id$patient,
+         levels = c("P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10"))
+Id$group <- sub("^.*?\\_", "", Id$sample)
+
+# Plot mean protein-group counts with technical-replicate SD error bars.
+p <- ggplot(Id, aes(x = patient, y = mean, fill = group)) +
+  geom_bar(position = position_dodge(),
+           stat = "identity",
+           colour = "black") +
+  scale_fill_brewer(palette = "Set2") +
+  geom_errorbar(
+    aes(ymin = mean - st.dev, ymax = mean + st.dev),
+    width = 0.2,
+    position = position_dodge(.9)
+  ) +
+  geom_text(
+    aes(label = mean),
+    position = position_dodge(width = .9),
+    vjust = -0.5,
+    size = 2.5,
+    color = "black"
+  ) +
+  xlab("") +
+  ylab("PG") +
+  theme_bw(base_size = 12) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  ggtitle("PG count - DIA proteome")
+draw("S1A", p)
+
+# S1B: quantify phosphosite-entry coverage separately for the two TMT plexes.
+mydata <- rawp
+# Use the sum of the ten log2 sample values per plex as the detection proxy.
+TMT1 <- rowSums(mydata[,1:10], na.rm = TRUE)
+TMT2 <- rowSums(mydata[,11:20], na.rm = TRUE)
+
+# Retain entries with a nonzero plex sum.
+TMT1 <- TMT1[TMT1 != 0]
+TMT2 <- TMT2[TMT2 != 0]
+
+TMT <- data.frame("TMT" = c("TMT1", "TMT2"), "Number.of.phosphosites" = c(length(TMT1), length(TMT2)), "Localized" = "<0.75")
+
+# Repeat the coverage calculation for entries with localization probability >= 0.75.
+mydata <- mydata[mydata$`Localization prob` >= 0.75,]
+
+TMT1 <- rowSums(mydata[,1:10], na.rm = TRUE)
+TMT2 <- rowSums(mydata[,11:20], na.rm = TRUE)
+
+# Retain entries with a nonzero plex sum.
+TMT1 <- TMT1[TMT1 != 0]
+TMT2 <- TMT2[TMT2 != 0]
+
+TMT2 <- data.frame("TMT" = c("TMT1", "TMT2"), "Number.of.phosphosites" = c(length(TMT1), length(TMT2)), "Localized" = ">=0.75")
+TMT1 <- TMT
+# Obtain the count below the localization threshold by subtracting localized from total.
+TMT1$Number.of.phosphosites <- TMT1$Number.of.phosphosites - TMT2$Number.of.phosphosites
+
+# Stack localized and lower-confidence counts in the per-plex bar chart.
+TMT3 <- rbind(TMT1, TMT2)
+p <- ggplot(TMT3, aes(x = TMT, y = Number.of.phosphosites, fill = Localized)) +
+  geom_bar(stat = "identity", color = "darkgrey") +
+  scale_fill_brewer(palette = "Set3") +
+  theme_bw(base_size = 12) +
+  scale_y_continuous(breaks = seq(0, 10000, by = 2000))
+draw("S1B", p)
+
+# S1C: compare localized site-entry identifiers detected in the two plexes.
+TMT1 <- mydata[,c(1:10,48)]
+TMT2 <- mydata[,c(11:20,48)]
+
+# Require at least one observed sample value in each plex independently.
+TMT1 <- TMT1[rowSums(is.na(TMT1[,1:10])) < ncol(TMT1[,1:10]), ]
+TMT2 <- TMT2[rowSums(is.na(TMT2[,1:10])) < ncol(TMT2[,1:10]), ]
+
+# Extract the unique expanded site/multiplicity identifiers for the overlap.
+TMT1 <- TMT1$`Unique identifier`
+TMT2 <- TMT2$`Unique identifier`
+
+library(eulerr)
+# Calculate the shared and plex-specific sets and display them as an Euler diagram.
+overlap <- list(
+  TMT1 = TMT1,
+  TMT2 = TMT2
+)
+p <- plot(eulerr::euler(overlap), fills = c("lightblue","lightpink"), quantities = TRUE)
+draw("S1C", p)
+```
+
+
+### S3 · Protein markers
+
+The two panels show normalized log2 protein intensities of GPNMB (A) and CHI3L1 (B), paired by patient. Both are consistently more abundant in spheroid cultures, supporting the differential abundance results in Figure 2. Unlike the volcano plot, these panels display the individual patient measurements.
+
+```{r}
+#| label: markers
+# Reshape averaged, normalized protein intensities to one row per protein and sample.
+melt.average <- reshape2::melt(average[,c(1:2,8:27)], id = c("PG.ProteinGroups", "PG.Genes"))
+melt.average <- melt.average[!is.na(melt.average$value),]
+melt.average$variable <- as.character(melt.average$variable)
+
+# Parse patient and culture condition from the sample identifier.
+melt.average$group <- substr(melt.average$variable, nchar(melt.average$variable)-2, nchar(melt.average$variable))
+
+melt.average$patient <- sub("\\_.*", "", melt.average$variable)
+melt.average$patient <- factor(melt.average$patient, levels = c("P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10"))
+# S3A: display all available patient-level GPNMB measurements.
+GPNMB <- melt.average[grepl("GPNMB", melt.average$PG.Genes),]
+p <- ggplot(GPNMB, aes(x = patient, y = value, color = group)) +
+  geom_point(position = position_dodge(width = 0.5), size=4) +
+  scale_color_brewer(palette = "Set2") +
+  theme_bw(base_size = 12) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  xlab("") +
+  ylab("Log2 MS intensity") +
+  ggtitle("GPNMB")
+draw("S3A", p)
+
+# S3B: display CHI3L1 using the same condition colors and patient order.
+CHI3L1 <- melt.average[grepl("CHI3L1", melt.average$PG.Genes),]
+p <- ggplot(CHI3L1, aes(x = patient, y = value, color = group)) +
+  geom_point(position = position_dodge(width = 0.5), size=4) +
+  scale_color_brewer(palette = "Set2") +
+  theme_bw(base_size = 12) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  xlab("") +
+  ylab("Log2 MS intensity") +
+  ggtitle("CHI3L1")
+draw("S3B", p)
+```
+
+
+### S5 · Additional Yang signatures
+
+The additional ssGSEA scores from the Yang et al. time course are the combined `STEM` signature (A) and `STEM_DN` (B), which includes proteins higher in or exclusive to bulk cells. The combined score decreases over time (ANOVA p = 1.45 × 10⁻¹⁵), while `STEM_DN` increases (p = 1.01 × 10⁻⁵). These complement the `STEM_UP` analysis in Figure 3A. Red squares indicate time-point means.
+
+```{r}
+#| label: signatures
+# Use the same time-course samples and time-point ordering as Figure 3A.
+ssGSEA <- yang_scores
+# Plot the combined STEM score for each replicate; red squares indicate group means.
+p <- ggplot(ssGSEA, aes(x = group, y = STEM)) +
+  geom_point(color = "black", fill = "lightblue", shape = 21, size = 5) +
+  stat_summary(fun = mean, geom = "point", color = "red", size = 4, shape = 15) +
+  theme_minimal(base_size = 14) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+draw("S5A", p)
+
+# Plot the STEM_DN signature with the same display convention.
+p <- ggplot(ssGSEA, aes(x = group, y = STEM_DN)) +
+  geom_point(color = "black", fill = "lightblue", shape = 21, size = 5) +
+  stat_summary(fun = mean, geom = "point", color = "red", size = 4, shape = 15) +
+  theme_minimal(base_size = 14) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+draw("S5B", p)
+
+# Test the combined and bulk-enriched signatures separately across time points.
+summary(aov(STEM ~ group, data = ssGSEA))
+summary(aov(STEM_DN ~ group, data = ssGSEA))
+```
+
+
+### S6 · Proliferation markers
+
+To examine whether general proliferation-related proteins differ between cultures, the published set of 157 proliferation-associated proteins is matched to the proteome data. The median signal of this set is used as the sample-level proliferation index. The paired t test reveals no significant difference (p = 0.3904). The absence of a significant difference in this index does not establish identical proliferation rates; it indicates no detectable difference by this particular proxy in the ten pairs.
+
+```{r}
+#| label: proliferation
+# Read the proliferation-associated protein accession list.
+dia <- file.path(root, "dia prot")
+pi <- read.delim(file.path(dia, "proliferation.index.txt"))
+pi <- as.data.frame(pi)
+# Use the first protein accession in each protein group as the join key.
+average$PG <- gsub(";.*", "", average$PG.ProteinGroups)
+pi <- left_join(pi, average, by = c("Uniprot" = "PG"))
+# Calculate a sample-level proliferation index as the median measured signal of the markers.
+pindex <- apply(pi[,9:28], 2, median, na.rm = TRUE)
+
+# Compare the index between paired spheroid and adherent samples.
+stats::t.test(pindex[seq(2, length(pindex), by = 2)], pindex[seq(1, length(pindex), by = 2)], paired = T)
+# Paired test p = 0.3904.
+
+# Reshape the individual marker signals for patient-level distributions.
+pi.long <- reshape2::melt(pi[,c(1,9:28)], id = "Uniprot")
+pi.long <- na.omit(pi.long)
+pi.long$variable <- as.character(pi.long$variable)
+
+pi.long$patient <- sub("\\_.*", "", pi.long$variable)
+pi.long$patient <-
+  factor(pi.long$patient,
+         levels = c("P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10"))
+
+pi.long$group <- sub("^.*?\\_", "", pi.long$variable)
+
+# Plot the distribution of proliferation-associated protein intensities within each sample.
+p <- ggplot(pi.long, aes(x = patient, y = value, color = group)) +
+  geom_boxplot(outlier.size = 0.2, lwd = 0.2, position = position_dodge(width = 0.9)) +
+  theme_minimal(base_size = 12) +
+  theme(axis.text.x = element_text(
+    angle = 45,
+    vjust = 1,
+    hjust = 1
+  )) +
+  scale_color_brewer(palette = "Set2") +
+  xlab("Patient") +
+  ylab("Log2 MS signal") +
+  ggtitle("Proliferation markers")
+draw("S6", p)
+```
+
+
+### S7–S8 · Functional enrichment
+
+Over-representation analysis (ORA) contextualizes proteins higher in or exclusive to each culture condition using the measured-proteome background. The panels are organized by culture condition: S7 shows enrichment in bulk cultures (green) and S8 in OCSCs (orange); within each, A = GO cellular component, B = GO biological process, C = KEGG, D = Reactome. The horizontal axis reports −log10(BH-adjusted p value), while the fill encodes the proportion of background proteins annotated to a term that are in the regulated list.
+
+The plots use the saved GO, KEGG and Reactome enrichment results. Bulk cells show enrichment in adhesion and membrane-related categories, whereas OCSCs show extracellular/lysosomal and metabolic categories.
+
+```{r}
+#| label: enrichment
+#| fig-height: 7
+# Read the saved over-representation results for Gene Ontology, KEGG and Reactome.
+go <- read.delim(file.path(archived, "GO_enrichment.txt"))
+# Separate GO results by ontology and culture direction; standardize the direction labels.
+results <- split(go, go$table)
+names(results) <- sub("d$", "down", sub("u$", "up", names(results)))
+kegg2 <- read.delim(file.path(archived, "OC_Prot_KEGG_enrichment.txt"))
+react2 <- read.delim(file.path(archived, "OC_Prot_React_enrichment.txt"))
+# Use consistent direction fields in the saved pathway-enrichment results.
+kegg2$direction <- kegg2$updown
+react2$direction <- react2$updown
+# S7A: GO cellular component terms associated with bulk cultures (BH-adjusted p <= 0.05).
+results[["CCdown"]]$Term <- tools::toTitleCase(results[["CCdown"]]$Term)
+p <- ggplot(results[["CCdown"]][results[["CCdown"]]$p.adj<=0.05,], aes(
+  x = -log(p.adj, 10),
+  y = reorder(Term, -p.adj),
+  fill = EnrichmentS
+)) +
+  geom_point(shape = 21,
+             color = "black",
+             size = 7) +
+  scale_fill_gradient(low="#F2F2F2",high="#66C2A5") +
+  ggtitle("Enrichment.cellular.components_Adh.vs.Sph") +
+  xlab("-Log10 p.adj.") +
+  ylab("") +
+  theme_bw(base_size = 8)
+draw("S7A", p, 8, 7)
+
+# S7B: GO biological processes associated with bulk cultures.
+results[["BPdown"]]$Term <- tools::toTitleCase(results[["BPdown"]]$Term)
+p <- ggplot(results[["BPdown"]][results[["BPdown"]]$p.adj<=0.05,], aes(
+  x = -log(p.adj, 10),
+  y = reorder(Term,-p.adj),
+  fill = EnrichmentS
+)) +
+  geom_point(shape = 21, color = "black", size=7) +
+  scale_fill_gradient(low="#F2F2F2",high="#66C2A5") +
+  ggtitle("Enrichment.biological.processes_Adh.vs-Sph") +
+  xlab("-Log10 p.adj.") +
+  ylab("") +
+  theme_bw(base_size = 8)
+draw("S7B", p, 8, 7)
+
+# S7C: KEGG pathways associated with bulk cultures.
+p <- ggplot(kegg2[kegg2$direction == "down",], aes(
+  x = -log(p.adjust, 10),
+  y = reorder(Description, -p.adjust),
+  fill = EnrichmentS
+)) +
+  geom_point(shape = 21,
+             color = "black",
+             size = 7) +
+  scale_fill_gradient(low="#F2F2F2",high="#66C2A5") +
+  ggtitle("Enrichment.KEGG_Adh.vs.Sph") +
+  xlab("-Log10 p.adj.") +
+  ylab("") +
+  theme_bw(base_size = 8)
+draw("S7C", p, 8, 7)
+
+# S7D: Reactome pathways associated with bulk cultures.
+p <- ggplot(react2[react2$direction == "down",], aes(
+  x = -log(p.adjust, 10),
+  y = reorder(Description, -p.adjust),
+  fill = EnrichmentS
+)) +
+  geom_point(shape = 21,
+             color = "black",
+             size = 5) +
+  scale_fill_gradient(low="#F2F2F2",high="#66C2A5") +
+  ggtitle("Enrichment.Reactome_Adh.vs.Sph") +
+  xlab("-Log10 p.adj.") +
+  ylab("") +
+  theme_bw(base_size = 4)
+draw("S7D", p, 8, 7)
+
+# S8A: GO cellular component terms associated with OCSCs.
+results[["CCup"]]$Term <- tools::toTitleCase(results[["CCup"]]$Term)
+p <- ggplot(results[["CCup"]][results[["CCup"]]$p.adj<=0.05,], aes(
+  x = -log(p.adj, 10),
+  y = reorder(Term,-p.adj),
+  fill = EnrichmentS
+)) +
+  geom_point(shape = 21, color = "black", size=7) +
+  scale_fill_gradient(low = "#F2F2F2", high = "#FC8D62") +
+  ggtitle("Enrichment.cellular.components_Sph.vs.Adh") +
+  xlab("-Log10 p.adj.") +
+  ylab("") +
+  theme_bw(base_size = 8)
+draw("S8A", p, 8, 7)
+
+# S8B: GO biological processes associated with OCSCs.
+results[["BPup"]]$Term <- tools::toTitleCase(results[["BPup"]]$Term)
+p <- ggplot(results[["BPup"]][results[["BPup"]]$p.adj<=0.05,], aes(
+  x = -log(p.adj, 10),
+  y = reorder(Term, -p.adj),
+  fill = EnrichmentS
+)) +
+  geom_point(shape = 21,
+             color = "black",
+             size = 7) +
+  scale_fill_gradient(low = "#F2F2F2", high = "#FC8D62") +
+  ggtitle("Enrichment.biological.processes_Sph.vs.Adh") +
+  xlab("-Log10 p.adj.") +
+  ylab("") +
+  theme_bw(base_size = 8)
+draw("S8B", p, 8, 7)
+
+# S8C: KEGG pathways associated with OCSCs.
+p <- ggplot(kegg2[kegg2$direction == "up",], aes(
+  x = -log(p.adjust, 10),
+  y = reorder(Description, -p.adjust),
+  fill = EnrichmentS
+)) +
+  geom_point(shape = 21,
+             color = "black",
+             size = 7) +
+  scale_fill_gradient(low = "#F2F2F2", high = "#FC8D62") +
+  ggtitle("Enrichment.KEGG_Sph.vs.Adh") +
+  xlab("-Log10 p.adj.") +
+  ylab("") +
+  theme_bw(base_size = 8)
+draw("S8C", p, 8, 7)
+
+# S8D: Reactome pathways associated with OCSCs.
+p <- ggplot(react2[react2$direction == "up",], aes(
+  x = -log(p.adjust, 10),
+  y = reorder(Description, -p.adjust),
+  fill = EnrichmentS
+)) +
+  geom_point(shape = 21,
+             color = "black",
+             size = 5) +
+  scale_fill_gradient(low = "#F2F2F2", high = "#FC8D62") +
+  ggtitle("Enrichment.Reactome_Sph.vs.Adh") +
+  xlab("-Log10 p.adj.") +
+  ylab("") +
+  theme_bw(base_size = 6)
+draw("S8D", p, 8, 7)
+```
+
+
+### S10 · Hallmark gene sets
+
+Hallmark GSEA compares metabolic signatures across the ranked proteome. Oxidative phosphorylation (A) is enriched toward the OCSC end of the ranking (adjusted p = 5 × 10⁻⁹), whereas glycolysis (B) is enriched toward bulk (adjusted p = 0.03116). These results describe protein-abundance signatures, not directly measured metabolic flux. GSEA significance statistics are taken from the saved enrichment results.
+
+```{r}
+#| label: hallmark
+#| fig-width: 12
+#| fig-height: 7
+# Use the proteome ranking and Hallmark memberships with the saved GSEA statistics.
+gseaH <- restore_gsea("hallmark", c("HALLMARK_OXIDATIVE_PHOSPHORYLATION", "HALLMARK_GLYCOLYSIS"))
+# S10A: display oxidative phosphorylation enrichment.
+p <- gseaplot2(gseaH, geneSetID = "HALLMARK_OXIDATIVE_PHOSPHORYLATION", title = "HALLMARK_OXIDATIVE_PHOSPHORYLATION", pvalue_table = T)
+draw("S10A", p, 12, 7)
+# S10B: display glycolysis enrichment.
+p <- gseaplot2(gseaH, geneSetID = "HALLMARK_GLYCOLYSIS", title = "HALLMARK_GLYCOLYSIS", pvalue_table = T)
+draw("S10B", p, 10, 6)
+```
+
+
+### S11 · Patient clusters
+
+Panel A clusters complete patient-specific protein fold-change profiles into two groups: cluster A (P1, P2, P3, P4, P5, P7) and cluster B (P6, P8, P9, P10). Panel B restricts the heatmap to complete proteins passing the exploratory Mann–Whitney test at nominal p <0.02 and clusters rows by correlation. Panels C and D display the top five archived Reactome terms for the corresponding protein sets, emphasizing membrane trafficking and mitochondrial processes, respectively.
+
+These clusters are exploratory, derived and compared in the same small cohort; the nominal selection threshold is not a multiple-testing-adjusted discovery claim.
+
+```{r}
+#| label: clusters
+# Create a protein-by-patient matrix of matched Sph minus Adh log2 changes.
+filtered <- prot[, 1:27]
+Adh <- filtered[,col_adh]
+Sph <- filtered[,col_sph]
+fc <- Sph - Adh
+colnames(fc) <- sub("\\_.*", "", colnames(fc))
+fc <- cbind(filtered[,1:7], fc)
+filtered <- fc[,1:7]
+# S11A: cluster patient profiles using all complete protein fold-change rows.
+all_fc <- na.omit(fc[, patients])
+rownames(all_fc) <- fc$PG.ProteinGroups[complete.cases(fc[, patients])]
+heat("S11A", all_fc,
+     color = colorRampPalette(brewer.pal(n = 9, name = "RdBu"))(100),
+     breaks = seq(-2, 2, length.out = 101),
+     show_rownames = FALSE)
+
+# S11B: test proteins for differences in fold change between the two patient clusters.
+fc_t <- as.data.frame(t(fc[,-c(1:7)]))
+colnames(fc_t) <- filtered$PG.ProteinGroups
+# Assign the previously defined patient groups: cluster 2 contains P6, P8, P9 and P10.
+group <- ifelse(rownames(fc_t) == "P6" | rownames(fc_t) == "P8" | rownames(fc_t) == "P9" | rownames(fc_t) == "P10", "cluster2", "cluster1")
+group <- factor(group, levels = c("cluster1", "cluster2"))
+
+# Allocate a results table for nominal p values and between-cluster mean differences.
+results <- data.frame(
+  Protein = colnames(fc_t),
+  PValue = numeric(length(colnames(fc_t))),
+  MeanDiff = numeric(length(colnames(fc_t)))
+)
+
+# Perform an exploratory two-sample Wilcoxon rank-sum test for each protein.
+for (i in seq_along(colnames(fc_t))) {
+  protein <- colnames(fc_t)[i]
+
+  # Subset the data for the two groups, removing NAs
+  cluster1 <- fc_t[group == "cluster1", protein, drop = FALSE]
+  cluster2 <- fc_t[group == "cluster2", protein, drop = FALSE]
+
+  cluster1 <- cluster1[!is.na(cluster1)]  # Remove NAs from Group A
+  cluster2 <- cluster2[!is.na(cluster2)]  # Remove NAs from Group B
+
+  # Require more than one observed patient-level fold change in each cluster.
+  if (length(cluster1) > 1 && length(cluster2) > 1) {
+    # Perform the Mann-Whitney U test
+    test <- wilcox.test(cluster1, cluster2, exact = FALSE) # Use exact = FALSE for large datasets
+
+    # Store the p-value and mean difference
+    results$PValue[i] <- test$p.value
+    results$MeanDiff[i] <- mean(cluster1) - mean(cluster2)
+  } else {
+    # If not enough data, assign NA
+    results$PValue[i] <- NA
+    results$MeanDiff[i] <- NA
+  }
+}
+
+# Select proteins using the exploratory nominal p < 0.02 threshold.
+significant <- results[results$PValue < 0.02, ]
+# Remove entries without an estimable test or mean difference.
+significant <- na.omit(significant)
+
+# Visualize selected protein-group fold changes; cluster rows by correlation.
+# Retain complete patient profiles for the selected protein groups.
+fc_reg <- fc[fc$PG.ProteinGroups %in% significant$Protein,]
+rownames(fc_reg) <- fc_reg$PG.ProteinGroups
+fc_reg <- fc_reg[, -c(1:7)]
+fc_reg <- na.omit(fc_reg)
+
+breaks <- seq(-1.5, 1.5, length.out = 101)
+
+set.seed(123)
+heat("S11B", fc_reg,
+         color = colorRampPalette(brewer.pal(n = 9, name = "RdBu"))(100),
+         breaks = breaks,
+         show_rownames = F,
+         clustering_distance_rows = "correlation",
+         cutree_rows = 2)
+# S11C/S11D: read saved Reactome results for the two protein sets and display five terms per set.
+react2 <- read.delim(file.path(archived, "React_enrichment_clusters.txt"))
+p <- ggplot(react2 %>% filter(cluster == "c1") %>% slice_head(n = 5), aes(
+  x = -log(p.adjust, 10),
+  y = reorder(Description, -p.adjust),
+  fill = EnrichmentS
+)) +
+  geom_point(shape = 21,
+             color = "black",
+             size = 5) +
+  scale_fill_gradient(low = "#F2F2F2", high = "#e7298a") +
+  ggtitle("Reactome Cluster1") +
+  xlab("-Log10 p.adj.") +
+  ylab("") +
+  theme_bw(base_size = 10)
+draw("S11C", p)
+
+# S11D: show the second protein set using a separate color gradient.
+p <- ggplot(react2 %>% filter(cluster == "c2") %>% slice_head(n = 5), aes(
+  x = -log(p.adjust, 10),
+  y = reorder(Description, -p.adjust),
+  fill = EnrichmentS
+)) +
+  geom_point(shape = 21,
+             color = "black",
+             size = 5) +
+  scale_fill_gradient(low="#F2F2F2",high="#7570b3") +
+  ggtitle("Reactome Cluster2") +
+  xlab("-Log10 p.adj.") +
+  ylab("") +
+  theme_bw(base_size = 10)
+draw("S11D", p)
+```
+
+
+### S12 · Sample source
+
+Panel A compares `STEM_UP` across the three sample sources (one-way ANOVA p = 1.48 × 10⁻⁹). Panel B stratifies patients by chemotherapy response and sample source. The response-by-source interaction is not statistically significant (p = 0.6691).
+
+To evaluate the association between chemotherapy response and the STEM_UP score conditional on sample source, the source-only and additive models can be compared using the residual sums of squares shown below. This gives an approximate source-adjusted F(1,154) = 1.68 (p ≈ 0.197), based on the displayed rounded sums of squares. Thus, evidence for a response association is attenuated when sample source is included.
+
+```{r}
+#| label: source
+# Use patient-level clinical and ssGSEA data from Figure 4.
+ssGSEA <- cohort
+# S12A: compare STEM_UP distributions across clinical sample sources.
+p <- ggplot(ssGSEA, aes(x = Sample.Source, y = STEM_UP, fill = Sample.Source)) +
+  geom_boxplot(alpha = 0.7) +
+  geom_jitter(width = 0.2, size = 1.5) +
+  scale_fill_brewer(palette = "Set2") +
+  theme_minimal()
+draw("S12A", p)
+
+# Fit the source-only ANOVA; its residual sum of squares is used for the conditional response test.
+mod <- aov(STEM_UP ~ Sample.Source, data = ssGSEA)
+summary(mod)
+# S12B: stratify by source and chemotherapy response.
+p <- ggplot(ssGSEA, aes(x =  Sample.Source, y = STEM_UP, fill = Tumor.response)) +
+  geom_boxplot(position = position_dodge(width = 0.8), alpha = 0.7) +
+  geom_jitter(size = 1.5, position = position_jitterdodge(dodge.width = 0.8, jitter.width = 0.2)) +
+  scale_fill_brewer(palette = "Accent") +
+  theme_minimal()
+draw("S12B", p)
+
+# Fit the factorial model, including the response-by-source interaction.
+mod <- aov(STEM_UP ~ Tumor.response * Sample.Source, data = ssGSEA)
+summary(mod)
+# Fit the additive model. summary(aov()) uses sequential (type I) sums of squares;
+# the response-first term is tested before source. For the response effect conditional
+# on source, compare the source-only and additive-model residual sums of squares,
+# or enter Sample.Source first in the formula.
+mod <- aov(STEM_UP ~ Tumor.response + Sample.Source, data = ssGSEA)
+summary(mod)
+```
+
+
+### S13 · Protein correction
+
+PCA is performed on complete phosphosite profiles before (A) and after (B) subtracting the matched normalized log2 protein intensity. Culture separation remains apparent: PC1 explains 29.2% before and 30.1% after protein-level correction; the corresponding PC2 values are 15.8% and 12.9%. The correction distinguishes site changes from changes in overall protein abundance but does not directly measure phosphorylation stoichiometry.
+
+```{r}
+#| label: protein-correction
+# Match phosphosite protein accessions to the leading accession in each protein group.
+uniprot <- sub(";.*", "", avg$PG.ProteinGroups)
+# Subtract matched normalized log2 protein abundances from normalized log2 phosphosite abundances.
+corrected <- q - x[match(phos$Protein, uniprot), ]
+# Define aligned condition labels for the TMT sample columns.
+condition <- rep(c("Adh", "Sph"), 10)
+
+# Define patient labels in paired sample order.
+subject <- c(rep("P1", 2), rep("P2", 2), rep("P3", 2), rep("P4", 2), rep("P5", 2), rep("P6", 2), rep("P7", 2), rep("P8", 2), rep("P9", 2), rep("P10", 2))
+# Apply the same complete-case, centered PCA procedure to both phosphosite matrices.
+phos_pca <- function(qb, id) {
+  # Keep entries measured in all 20 samples of the supplied matrix.
+  nona <- na.omit(qb[,1:20])
+  #nona <- na.omit(norm[,1:20])
+
+  # Transpose to samples by phosphosite entries.
+  nonat <- t(nona)
+
+  # Center the site profiles without scaling them to unit variance.
+  data.pr <- prcomp(nonat, center = T, scale = F)
+
+  # Display principal-component scores with condition colors and patient labels.
+  library(ggbiplot)
+  library(ggrepel)
+
+  p <- ggbiplot(
+    data.pr,
+    var.axes = F,
+    obs.scale = 1,
+    var.scale = 0,
+    groups = condition,
+    ellipse = F
+  ) +
+    geom_point(aes(colour = condition), size = 4) +
+    scale_color_brewer(palette = "Set2") +
+    geom_text_repel(aes(label = subject), size = 4, box.padding = 0.5, max.overlaps = Inf) +
+    theme_light(base_size = 12)
+  draw(id, p)
+}
+# S13A: calculate PCA without protein-level correction.
+phos_pca(q, "S13-unadjusted")
+# S13B: calculate PCA after protein-level correction.
+phos_pca(corrected, "S13-corrected")
+```
+
+
+### S14 · Receptors and precursors
+
+Panels A and B show normalized protein-group intensities for PDGFRA and PDGFRB. PDGFRA is higher in OCSCs (log2 fold change 0.71; adjusted p = 0.000687), whereas the PDGFRB protein-group difference (0.47; adjusted p = 0.191) is not statistically significant. Neither reaches the full protein regulation criterion in Figure 2B. Panel C uses the sum of 15 PDGFRB precursors, giving a mean paired log2 fold change of 1.67 and p = 0.0066.
+
+Panel D shows the receptor-site fold changes after subtraction of matched protein abundance. PDGFRA S767 remains generally elevated after correction, whereas PDGFRB Y751 shows more heterogeneous changes across patients. These data help distinguish receptor-level abundance changes from altered site phosphorylation. Gray tiles indicate unavailable matched measurements.
+
+```{r}
+#| label: precursors
+# S14A: plot normalized PDGFRA protein-group signals per patient.
+PDGFRA <- melt.average[grepl("PDGFRA", melt.average$PG.Genes),]
+p <- ggplot(PDGFRA, aes(x = patient, y = value, color = group)) +
+  geom_point(position = position_dodge(width = 0.5), size=4) +
+  scale_color_brewer(palette = "Set2") +
+  theme_bw(base_size = 12) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  xlab("") +
+  ylab("Log2 MS intensity") +
+  ggtitle("PDGFRA")
+draw("S14A", p)
+
+# S14B: plot normalized PDGFRB protein-group signals per patient.
+PDGFRB <- melt.average[grepl("PDGFRB", melt.average$PG.Genes),]
+p <- ggplot(PDGFRB, aes(x = patient, y = value, color = group)) +
+  geom_point(position = position_dodge(width = 0.5), size=4) +
+  scale_color_brewer(palette = "Set2") +
+  theme_bw(base_size = 12) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  xlab("") +
+  ylab("Log2 MS intensity") +
+  ggtitle("PDGFRB")
+draw("S14B", p)
+
+# S14C: import the DIA PDGFRB precursor-level quantities.
+mydata <- data.table::fread(file.path(dia, "PDGFR_precursors_Report.tsv"))
+mydata <- as.data.frame(mydata)
+
+# Keep precursor identifiers and the 40 run-level quantity columns.
+mydata <- mydata[, c(1:3, 44:83)]
+
+# Simplify run names for patient-condition and replicate parsing.
+colnames(mydata) <- sub("^.*?\\Prot_", "", colnames(mydata))
+colnames(mydata) <- sub("F2_", "", colnames(mydata))
+colnames(mydata) <- sub(".raw.EG.TotalQuantity \\(Settings\\)", "", colnames(mydata))
+
+# Inspect the number of precursor entries contributing to the aggregate signal.
+length(mydata$EG.PrecursorId)
+
+# Convert quantitative fields to numeric values for summation.
+mydata[,4:43] <- sapply(mydata[,4:43], as.numeric)
+
+
+# Aggregate precursor signals per LC-MS run.
+
+# Convert the precursor quantities into run-level long format and exclude missing signals.
+mydata_long <- mydata %>%
+  gather(key = "run", value = "int", 4:43)
+mydata_long <- mydata_long[!is.na(mydata_long$int),]
+
+# Sum observed precursor intensities on the linear scale within each run.
+mydata_long_sum <- mydata_long %>%
+  group_by(run) %>%
+  summarise(sum = sum(int, na.rm = T))
+
+# Transform the precursor sum to log2 after summation.
+mydata_long_sum$log2_sum <- log2(mydata_long_sum$sum)
+
+# Average the log2 precursor sums across technical injections per sample.
+mydata_long_sum$sample <- sub("_01", "", mydata_long_sum$run)
+mydata_long_sum$sample <- sub("_02", "", mydata_long_sum$sample)
+
+mydata_long_sum_mean <- mydata_long_sum %>%
+  group_by(sample) %>%
+  summarise(mean = mean(log2_sum, na.rm = T))
+
+mydata_long_sum_mean$patient <- sub("\\_.*", "", mydata_long_sum_mean$sample)
+mydata_long_sum_mean$patient <-
+  factor(mydata_long_sum_mean$patient,levels = c("P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10"))
+mydata_long_sum_mean$group <- sub("^.*?\\_", "", mydata_long_sum_mean$sample)
+
+# Display the aggregate precursor signal for each patient’s two cultures.
+p <- ggplot(mydata_long_sum_mean, aes(x = patient, y = mean, color = group)) +
+  geom_point(position = position_dodge(width = 0.5), size=3) +
+  scale_color_brewer(palette = "Set2") +
+  theme_bw(base_size = 12) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  xlab("") +
+  ylab("Log2 MS intensity") +
+  ggtitle("Sum of all PDGFRB precursors")
+
+# Test the matched patient-level precursor signals.
+
+# Place Adh and Sph values for each patient in separate columns.
+mydata_long_sum_mean_wide <- mydata_long_sum_mean %>%
+  dplyr::select(-sample) %>%
+  pivot_wider(names_from = group,values_from = mean)
+
+# Use a paired t test to account for patient matching.
+t_test_result <- t.test(mydata_long_sum_mean_wide$Sph, mydata_long_sum_mean_wide$Adh, paired = TRUE)
+print(t_test_result)
+
+
+draw("S14C", p)
+# S14D: use the same receptor-site heatmap after protein-level correction.
+receptor_tiles(corrected, "S14D")
+```
+
+
+## Revision analyses
+
+### CD44 protein group and precursors
+
+The revision used a separate Spectronaut search against a FASTA database containing CD44 isoforms. The export groups multiple CD44 accessions together. The plots below show the shared protein group and its measured precursors. They do not establish abundance for individual isoforms.
+
+#### Protein group
+
+Average the two log2 protein measurements for each patient and culture condition.
+
+```{r}
+#| label: cd44-protein
+mydata <- fread(file.path(dia, "CD44_protein_Report.tsv"), na.strings = c("NA", "Filtered", "NaN"))
+mydata <- as.data.frame(mydata)
+
+colnames(mydata) <- sub("^.*?\\Prot_", "", colnames(mydata))
+colnames(mydata) <- sub("F2_", "", colnames(mydata))
+
+colnames(mydata) <- sub(".raw.PG.Log2Quantity", "", colnames(mydata))
+
+mydata[,9:48] <- sapply(mydata[,9:48], as.numeric)
+
+#long format
+
+mydata_long <- mydata %>%
+  gather(key = "run", value = "int", 9:48)
+
+#average technical replicates
+mydata_long$sample <- sub("_01", "", mydata_long$run)
+mydata_long$sample <- sub("_02", "", mydata_long$sample)
+
+mydata_long_mean <- mydata_long %>%
+  group_by(sample) %>%
+  summarise(mean = mean(int, na.rm = T))
+
+mydata_long_mean$patient <- sub("\\_.*", "", mydata_long_mean$sample)
+
+mydata_long_mean$patient <-
+  factor(mydata_long_mean$patient,
+         levels = c("P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10"))
+mydata_long_mean$group <- sub("^.*?\\_", "", mydata_long_mean$sample)
+
+#dot plot
+p <- ggplot(mydata_long_mean, aes(x = patient, y = mean, color = group)) +
+  geom_point(position = position_dodge(width = 0.5), size=3) +
+  theme_bw(base_size = 12) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  xlab("") +
+  ylab("Log2 MS intensity") +
+  ggtitle("CD44 protein")
+stopifnot(nrow(mydata) == 1, nrow(mydata_long_mean) == 20)
+draw("CD44_protein", p)
+```
+
+#### Precursor counts
+
+Bars show the mean number of detected precursors per injection. Error bars show the standard deviation across technical replicates.
+
+```{r}
+#| label: cd44-counts
+mydata <- fread(file.path(dia, "CD44_precursors_Report.tsv"), na.strings = c("NA", "Filtered", "NaN"))
+mydata <- as.data.frame(mydata)
+
+colnames(mydata) <- sub("^.*?\\Prot_", "", colnames(mydata))
+colnames(mydata) <- sub("F2_", "", colnames(mydata))
+
+colnames(mydata) <- sub(".raw.EG.TotalQuantity \\(Settings\\)", "", colnames(mydata))
+colnames(mydata) <- sub("raw.EG.", "", colnames(mydata))
+
+mydata[,4:43] <- sapply(mydata[,4:43], as.numeric)
+
+id <- as.data.frame(nrow(mydata) - colSums(is.na(mydata[,4:43])))
+colnames(id)[1] = "Number_of_IDs"
+id$run <- rownames(id)
+rownames(id) <- NULL
+id$sample <- substr(id$run, 1, nchar(id$run) -3)
+
+Id <- id %>% group_by(sample) %>% summarise(
+  mean = mean(Number_of_IDs, na.rm = T),
+  st.dev = sd(Number_of_IDs, na.rm = T)
+)
+Id$mean <- as.numeric(format(round(Id$mean, 0), nsmall = 0))
+
+Id$patient <- sub("\\_.*", "", Id$sample)
+
+Id$patient <-
+  factor(Id$patient,
+         levels = c("P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10"))
+Id$group <- sub("^.*?\\_", "", Id$sample)
+
+#average ids per group
+Id %>% group_by(group) %>% summarise(mean = mean(mean, na.rm = T))
+
+p <- ggplot(Id, aes(x = patient, y = mean, fill = group)) +
+  geom_bar(position = position_dodge(),
+           stat = "identity",
+           colour = "black") +
+  scale_fill_brewer(palette = "Set2") +
+  geom_errorbar(
+    aes(ymin = mean - st.dev, ymax = mean + st.dev),
+    width = 0.2,
+    position = position_dodge(.9)
+  ) +
+  geom_text(
+    aes(label = mean),
+    position = position_dodge(width = .9),
+    vjust = -0.5,
+    size = 3,
+    color = "black"
+  ) +
+  xlab("") +
+  ylab("Detected precursors") +
+  theme_bw(base_size = 12) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  ggtitle("CD44 precursors")
+stopifnot(nrow(Id) == 20, all(Id$group %in% c("Adh", "Sph")))
+draw("CD44_counts", p)
+```
+
+#### Summed precursor signal
+
+Sum precursor intensities within each injection before taking the log2 and averaging the technical replicates.
+
+```{r}
+#| label: cd44-sum
+#long format
+mydata_long <- mydata %>%
+  gather(key = "run", value = "int", 4:43)
+mydata_long$run <- sub(".quant", "", mydata_long$run)
+mydata_long <- mydata_long[!is.na(mydata_long$int),]
+
+#sum precursors
+mydata_long_sum <- mydata_long %>%
+  group_by(run) %>%
+  summarise(sum = sum(int, na.rm = T))
+
+#log2 transformation
+mydata_long_sum$log2_sum <- log2(mydata_long_sum$sum)
+
+#average technical replicates
+mydata_long_sum$sample <- sub("_01", "", mydata_long_sum$run)
+mydata_long_sum$sample <- sub("_02", "", mydata_long_sum$sample)
+
+mydata_long_sum_mean <- mydata_long_sum %>%
+  group_by(sample) %>%
+  summarise(mean = mean(log2_sum, na.rm = T))
+
+mydata_long_sum_mean$patient <- sub("\\_.*", "", mydata_long_sum_mean$sample)
+
+mydata_long_sum_mean$patient <-
+  factor(mydata_long_sum_mean$patient,
+         levels = c("P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10"))
+mydata_long_sum_mean$group <- sub("^.*?\\_", "", mydata_long_sum_mean$sample)
+
+
+#dot plot
+p <- ggplot(mydata_long_sum_mean, aes(x = patient, y = mean, color = group)) +
+  geom_point(position = position_dodge(width = 0.5), size=3) +
+  theme_bw(base_size = 12) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  xlab("") +
+  ylab("Log2 MS intensity") +
+  ggtitle("Sum of all CD44 precursors")
+draw("CD44_Sum", p)
+```
+
+#### Individual precursors
+
+For each precursor, average the log2 intensities of the observed injections. Each panel uses its own intensity scale.
+
+```{r}
+#| label: cd44-precursors
+#| fig-width: 12
+#| fig-height: 13
+#log2 transformation
+mydata_long$log2_int <- log2(mydata_long$int)
+
+#average technical replicates
+mydata_long$sample <- sub("_01", "", mydata_long$run)
+mydata_long$sample <- sub("_02", "", mydata_long$sample)
+
+mydata_long_mean <- mydata_long %>%
+  group_by(sample, EG.PrecursorId) %>%
+  summarise(mean = mean(log2_int, na.rm = T))
+
+mydata_long_mean$patient <- sub("\\_.*", "", mydata_long_mean$sample)
+
+mydata_long_mean$patient <-
+  factor(mydata_long_mean$patient,
+         levels = c("P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10"))
+mydata_long_mean$group <- sub("^.*?\\_", "", mydata_long_mean$sample)
+
+
+#dot plot
+p <- ggplot(mydata_long_mean, aes(x = patient, y = mean, color = group)) +
+  geom_point(position = position_dodge(width = 0.5)) +
+  theme_bw(base_size = 10) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  xlab("") +
+  ylab("log2 int") +
+  ggtitle("CD44 precursors") +
+  facet_wrap(~EG.PrecursorId, scales = "free_y", ncol = 4,
+             labeller = labeller(EG.PrecursorId = function(x)
+               gsub("(.{26})(?=.)", "\\1\n", x, perl = TRUE)))
+draw("CD44_precursors", p, 12, 13)
+```
+
+### TMT labeling efficiency
+
+The original response to reviewers reported 97% in each plex. This reconstruction counts phosphorylated peptide entries carrying at least one TMT tag after excluding reverse hits and potential contaminants. It uses a separate variable-label search. The identically named file in the PRIDE archive lacks the variable TMT columns.
+
+```{r}
+#| label: tmt-labeling
+source("R/labeling_efficiency_reconstructed.R", local = TRUE)
+```
+
+
+## Published figures and additional resources
+
+The [published article and supplementary figures](https://pmc.ncbi.nlm.nih.gov/articles/PMC12142526/#associated-data) contain the complete assembled figures, including microscopy, qPCR, immunoblots, sphere formation assays and the STRING networks. The links below refer to figure PDFs in the project directory.
+
+```{r}
+#| label: archive
+#| results: asis
+# Locate the optional PDF files accompanying the published figures.
+archive <- file.path(out, "originals")
+dir.create(archive, showWarnings = FALSE)
+originals <- c(paste0("Figure", 1:6), paste0("Supplementary figure ", 1:14))
+# Link each assembled main and supplementary figure when available.
+for (id in originals) {
+  dest <- file.path(archive, paste0(gsub(" ", "-", id), ".pdf"))
+  if (file.exists(dest)) {
+    cat(sprintf("- [%s](%s)\n", id, dest))
+  } else cat("- ", id, " (unavailable locally)\n", sep = "")
+}
+cat("\n### Original GSEA and STRING exports\n\n")
+# Link saved enrichment curves and STRING exports.
+for (id in c("GSEA_STEMUP","GSEA_STEMDN","STRING_up","STRING_down",
+             "GSEA_EMT_down","GSEA_glycolysis","GSEA_oxphos")) {
+  dest <- file.path(archive, paste0(id, ".pdf"))
+  if (file.exists(dest))
+    cat(sprintf("- [%s](%s)\n", id, dest))
+}
+```
+
+## Computing environment
+
+The R session information below lists the software and package versions used for the analysis.
+
+```{r}
+#| label: versions
+# Record the R platform and attached/loaded package versions for the analysis.
+sessionInfo()
+```
