@@ -1,4 +1,4 @@
-# Prepare expression matrices and gene sets for external ssGSEA.
+# Prepare expression matrices for GenePattern ssGSEA.
 
 library(data.table)
 library(dplyr)
@@ -7,15 +7,37 @@ library(ggplot2)
 root <- Sys.getenv("OC_DATA_DIR", "data")
 out <- file.path("results", "ssGSEA-input")
 dir.create(out, recursive = TRUE, showWarnings = FALSE)
-for (study in c("Mann", "Chowdhury")) {
-  signature <- file.path(root, study, "mygs.gmx")
-  stopifnot(all(c("STEM_UP", "STEM_DN") %in% names(read.delim(signature, nrows = 0))))
-  stopifnot(file.copy(signature, file.path(out, paste0(study, ".gmx")), overwrite = TRUE))
-}
+signature <- file.path(out, "mygs.gmx")
+if (!file.exists(signature)) stop("Run the build-gmx chunk in OC_paper.qmd first.")
+stopifnot(all(c("STEM_UP", "STEM_DN") %in% names(read.delim(signature, nrows = 0))))
+
 
 # Yang et al. Set the random seed for reproducible QRILC imputation.
 set.seed(2025)
-data <- fread(file.path(root, "Mann", "stem_mann.txt"))
+yang_table <- function(path, reproduce_export = TRUE) {
+  x <- as.data.frame(readxl::read_excel(path, sheet = "Raw Proteome Data", skip = 2,
+    col_names = FALSE, col_types = c("text", "text", rep("numeric", 45)), na = "NA",
+    .name_repair = "minimal"))
+  times <- c("t0", "t05", "t1", "t6", "t12", "t24", "t36", "t48", "t72")
+  names(x) <- c("UniprotID", "GeneID", paste(rep(times, each = 5),
+                 c("R1", "R2", "R3", "R4", "Pooled"), sep = "_"))
+  x[3:47] <- lapply(x[3:47], round, digits = 2)
+  if (!reproduce_export) return(x)
+  # Reproduce the 17 date-formatted entries in the original text export.
+  labels <- c(Marc2 = "Mar-02", March5 = "Mar-05", March6 = "Mar-06", March7 = "Mar-07",
+              Sept1 = "Sep-01", Sept2 = "Sep-02", Sept3 = "Sep-03", Sept6 = "Sep-06",
+              Sept7 = "Sep-07", Sept8 = "Sep-08", Sept9 = "Sep-09", Sept10 = "Sep-10",
+              Sept11 = "Sep-11")
+  i <- x$GeneID %in% names(labels)
+  x$GeneID[i] <- unname(labels[x$GeneID[i]])
+  x
+}
+workbook <- file.path(root, "Mann", "1-s2.0-S2405471219301152-mmc3.xlsx")
+data <- if (file.exists(workbook)) {
+  yang_table(workbook, reproduce_export = TRUE)
+} else {
+  as.data.frame(fread(file.path(root, "Mann", "stem_mann.txt")))
+}
 data <- as.data.frame(data)
 
 # Remove rows with only NA values -----------------------------------------------------

@@ -11,6 +11,7 @@ format:
     embed-resources: true
 execute:
   message: false
+  warning: false
   error: false
   fig-width: 8
   fig-height: 5
@@ -40,11 +41,14 @@ library(pheatmap)
 library(ggrepel)
 # Fix the random seed for operations such as plot-label placement and jitter.
 set.seed(2025)
-# Resolve the data root; analysis outputs and saved external results are separate.
+# Resolve the input folder and create the local output folders.
 root <- Sys.getenv("OC_DATA_DIR", "data")
 dia <- file.path(root, "dia prot")
 tmt <- file.path(root, "tmt phos")
-archived <- file.path("results", "archived")
+dir.create("results", showWarnings = FALSE)
+save_table <- function(x, file) {
+  write.table(x, file.path("results", file), sep = "\t", row.names = FALSE, quote = FALSE)
+}
 out <- "figures"
 dir.create(out, showWarnings = FALSE)
 # Save each figure as a vector PDF and display it in the notebook.
@@ -56,6 +60,7 @@ draw <- function(id, p, w = 8, h = 5) {
 heat <- function(id, x, ...) {
   p <- pheatmap(x, silent = TRUE, border_color = NA, na_col = "grey90", ...)
   draw(id, p$gtable, 8, 6)
+  invisible(p)
 }
 ```
 
@@ -183,6 +188,11 @@ stopifnot(nrow(avg) == 6780, nrow(prot) == 6558,
           sum(prot$Sph.vs.Adh == "Up-regulated") == 246,
           sum(prot$Sph.vs.Adh == "Down-regulated") == 349)
 table(prot$Sph.vs.Adh)
+save_table(raw, "OC_Prot_cleaned.txt")
+save_table(norm, "OC_Prot_norm.txt")
+save_table(avg, "OC_Prot_norm_average.txt")
+save_table(filtered, "OC_Prot_norm_average_filtered.txt")
+save_table(prot, "OC_Prot_norm_averaged_filtered_Limma.txt")
 ```
 
 ### TMT phosphoproteome
@@ -275,6 +285,10 @@ stopifnot(nrow(rawp) == 13489, nrow(phos) == 9918,
           sum(phos$Sph.vs.Adh == "Up-regulated") == 519,
           sum(phos$Sph.vs.Adh == "Down-regulated") == 484)
 table(phos$Sph.vs.Adh)
+save_table(rawp, "OC_Phos_cleaned.txt")
+save_table(localized, "OC_Phos_localized.txt")
+save_table(qb, "OC_Phos_Qb-normalized.txt")
+save_table(phos, "OC_Phos_Qb-norm_Limma.txt")
 ```
 
 ## Figure 1 | Profiling depth and stemness
@@ -297,12 +311,13 @@ knitr::kable(depth)
 
 ### 1E · Stem-cell gene sets
 
-To assess stemness at the proteome level, protein groups are ranked by the signed limma log2 fold change, retaining the first gene symbol and the highest-ranked entry for duplicate symbols. The Boquest stem-cell gene sets are taken from MSigDB 7.5.1. Gene set enrichment analysis (GSEA) shows positive enrichment of `BOQUEST_STEM_CELL_UP` in OCSCs (adjusted p = 7.95 × 10⁻⁴) and negative enrichment of `BOQUEST_STEM_CELL_DN` (adjusted p = 0.00205).
+To assess stemness at the proteome level, protein groups are ranked by the signed limma log2 fold change, retaining the first gene symbol and the highest-ranked entry for duplicate symbols. The Boquest stem-cell gene sets are taken from MSigDB 7.5.1.
 
-The running enrichment scores are calculated from the ranked proteins and MSigDB gene-set membership. Permutation-derived significance statistics are taken from the saved GSEA results.
+The running scores and adjusted p values are calculated using the full C2 CGP and Hallmark collections. Permutation estimates can vary with the software version.
 
 ```{r}
-#| label: boquest
+#| label: gsea-analysis
+#| results: hide
 #| fig-width: 10
 #| fig-height: 6
 library(enrichplot)
@@ -317,30 +332,42 @@ geneList <- geneList[!is.na(geneList)]
 geneList <- sort(geneList, decreasing = TRUE)
 # Retain the highest-ranked entry if a gene symbol occurs more than once.
 geneList <- geneList[!duplicated(names(geneList))]
-# Load the MSigDB 7.5.1 gene-set memberships.
-members <- read.delim(file.path(root, "dia prot", "msigdb_7.5.1.tsv"))
-# Assemble a GSEA result object from the ranking, membership and saved significance statistics.
-restore_gsea <- function(tab, ids) {
-  # Read the enrichment results and select the requested gene sets.
-  z <- read.delim(file.path(archived, paste0("gsea_", tab, ".txt")))
-  z <- z[match(ids, z$ID), ]
-  rownames(z) <- z$ID
-  sets <- split(members$human_gene_symbol, members$gs_name)[ids]
-  # Compute the weighted running enrichment score and verify set size and score.
-  for (id in ids) {
-    hit <- names(geneList) %in% sets[[id]]
-    # Weight gene-set hits by absolute fold change; misses decrement uniformly.
-    w <- abs(geneList) * hit
-    es <- cumsum(w / sum(w) - (!hit) / sum(!hit))
-    stopifnot(sum(hit) == z[id, "setSize"],
-              abs(es[which.max(abs(es))] - z[id, "enrichmentScore"]) < 1e-6)
-  }
-  # Create the object required by enrichplot, retaining permutation-derived statistics.
-  methods::new("gseaResult", result = z, geneSets = sets, geneList = geneList,
-               params = list(exponent = 1))
+# Use the complete collections so BH adjustment includes all eligible terms.
+msig <- local({
+  options(timeout = max(300, getOption("timeout")))
+  archive <- file.path("results", "msigdbr_7.5.1.tar.gz")
+  if (!file.exists(archive))
+    download.file("https://cran.r-project.org/src/contrib/Archive/msigdbr/msigdbr_7.5.1.tar.gz",
+                  archive, mode = "wb")
+  stopifnot(unname(tools::md5sum(archive)) == "3c4b7f8546f159363d4f95c9d170f09b")
+  path <- "msigdbr/R/sysdata.rda"
+  untar(archive, files = path, exdir = tempdir())
+  load(file.path(tempdir(), path))
+  sets <- subset(msigdbr_genesets, gs_cat == "H" | (gs_cat == "C2" & gs_subcat == "CGP"),
+                 select = c(gs_id, gs_name, gs_cat))
+  links <- merge(sets, msigdbr_geneset_genes, by = "gs_id")
+  merge(links, msigdbr_genes, by = "gene_id")
+})
+collection <- function(cat) unique(msig[msig$gs_cat == cat, c("gs_name", "human_gene_symbol")])
+set.seed(2025)
+gseaH <- clusterProfiler::GSEA(geneList = geneList, TERM2GENE = collection("H"))
+gseaC2 <- clusterProfiler::GSEA(geneList = geneList, TERM2GENE = collection("C2"))
+save_table(as.data.frame(gseaH), "gsea_hallmark.txt")
+save_table(as.data.frame(gseaC2), "gsea_C2_CGP.txt")
+gsea_p <- function(fit, id, digits = 4) {
+  tab <- as.data.frame(fit)
+  p <- tab$p.adjust[tab$ID == id]
+  stopifnot(length(p) == 1L, is.finite(p))
+  formatC(p, format = "g", digits = digits, flag = "#") |> trimws()
 }
-# Display the Boquest stem-cell UP and DOWN gene-set enrichment curves.
-gseaC2 <- restore_gsea("C2_CGP", c("BOQUEST_STEM_CELL_UP", "BOQUEST_STEM_CELL_DN"))
+```
+
+GSEA shows positive enrichment of `BOQUEST_STEM_CELL_UP` in OCSCs (adjusted p = `r gsea_p(gseaC2, "BOQUEST_STEM_CELL_UP")`) and negative enrichment of `BOQUEST_STEM_CELL_DN` (adjusted p = `r gsea_p(gseaC2, "BOQUEST_STEM_CELL_DN", 3)`).
+
+```{r}
+#| label: boquest
+#| fig-width: 10
+#| fig-height: 6
 p_up <- gseaplot2(gseaC2, geneSetID = "BOQUEST_STEM_CELL_UP", title = "BOQUEST_STEM_CELL_UP", pvalue_table = T)
 p_dn <- gseaplot2(gseaC2, geneSetID = "BOQUEST_STEM_CELL_DN", title = "BOQUEST_STEM_CELL_DN", pvalue_table = T)
 draw("1E-UP", p_up, 10, 6)
@@ -508,6 +535,7 @@ Adh.only$presence <- "Adh"
 
 # Combine condition-exclusive entries and preserve group order in the heatmap.
 only.in.one.group <- rbind(Sph.only, Adh.only)
+save_table(only.in.one.group, "only.in.one.group.txt")
 rownames(only.in.one.group) <- only.in.one.group$PG.Genes
 hm <- only.in.one.group[, c(col_adh, col_sph)]
 breaks <- seq(min(hm, na.rm=T), max(hm, na.rm=T), length.out = 101)
@@ -541,13 +569,36 @@ The OCSC-associated protein signature is examined in an independent pluripotency
 
 The `STEM_UP` signature combines proteins higher in OCSCs with proteins detected exclusively in OCSCs. Single-sample GSEA (ssGSEA) scores from the Yang et al. mouse embryonic stem-cell proteome are plotted across the naïve-to-primed transition (0–72 hours). Individual replicates are shown as points and group means as red squares. The `STEM_UP` score decreases significantly over time (one-way ANOVA, p <2 × 10⁻¹⁶), consistent with loss of the stemness-associated score during this transition.
 
-The GenePattern ssGSEA output is used as input for the time-course analysis. The expression matrices and gene signatures for ssGSEA are prepared by `R/prepare_ssgsea.R`.
+The GMX file contains two directional gene sets, `STEM_UP` and `STEM_DN`. In [GenePattern ssGSEAProjection](https://www.genepattern.org/modules/docs/ssGSEAProjection/6/), the `combine.add` option pairs the matching suffixes and retains both individual scores. For each sample it also reports **STEM = STEM_UP − STEM_DN**. This difference is the combined score in Figure S5A.
+
+Run the following chunk before preparing the external expression matrices with `R/prepare_ssgsea.R`.
+
+```{r}
+#| label: build-gmx
+regulated <- list(
+  up = rbind(prot[prot$Sph.vs.Adh == "Up-regulated", 1:7], Sph.only[, 1:7]),
+  down = rbind(prot[prot$Sph.vs.Adh == "Down-regulated", 1:7], Adh.only[, 1:7])
+)
+signature <- lapply(regulated, function(x) sub(";.*", "", x$PG.Genes))
+gmx <- as.data.frame(lapply(signature, function(x) c("na", x, rep("", max(lengths(signature)) - length(x)))))
+names(gmx) <- c("STEM_UP", "STEM_DN")
+dir.create("results/ssGSEA-input", showWarnings = FALSE)
+save_table(gmx, "ssGSEA-input/mygs.gmx")
+```
 
 ```{r}
 #| label: yang
 # Read external ssGSEA output and transpose it to one row per sample.
 scores <- function(folder, file) {
   z <- read.delim(file.path(root, folder, file), row.names = 1, check.names = FALSE)
+  stopifnot(all(c("STEM_UP", "STEM_DN") %in% rownames(z)))
+  combined <- as.numeric(z["STEM_UP", ]) - as.numeric(z["STEM_DN", ])
+  if ("STEM" %in% rownames(z)) {
+    # Allow for rounding in the exported GenePattern scores.
+    stopifnot(all(abs(as.numeric(z["STEM", ]) - combined) < 2e-6))
+  } else {
+    z["STEM", ] <- combined
+  }
   as.data.frame(t(as.matrix(z)))
 }
 # Import the Yang et al. time course; order the groups chronologically.
@@ -575,9 +626,16 @@ The networks summarize proteins belonging to selected enriched GO terms and path
 
 ```{r}
 #| label: string-input
-# Count the OCSC and bulk gene-list entries used as STRING network inputs.
-data.frame(network = c("OCSCs", "Bulk"),
-           genes = sapply(c("string-up","string-down"), function(s) nrow(read.delim(file.path(dia, paste0(s, ".txt"))))))
+# Add the measured quantities and limma statistics to the curated STRING lists.
+network_counts <- sapply(c("up", "down"), function(direction) {
+  ids <- read.delim(file.path(dia, paste0("string-", direction, ".txt")))
+  annotated <- left_join(ids, mutate(avg, id = sub(";.*", "", PG.Genes)), by = "id")
+  annotated <- left_join(annotated, prot[, c("PG.ProteinGroups", "logFC", "adj.P.Val")],
+                         by = "PG.ProteinGroups")
+  save_table(annotated, paste0("STRING_", direction, "_with_data.txt"))
+  nrow(ids)
+})
+data.frame(network = c("OCSCs", "Bulk"), genes = network_counts)
 ```
 
 ## Figure 4 | Chemotherapy response
@@ -1005,21 +1063,78 @@ draw("S6", p)
 
 Over-representation analysis (ORA) contextualizes proteins higher in or exclusive to each culture condition using the measured-proteome background. The panels are organized by culture condition: S7 shows enrichment in bulk cultures (green) and S8 in OCSCs (orange); within each, A = GO cellular component, B = GO biological process, C = KEGG, D = Reactome. The horizontal axis reports −log10(BH-adjusted p value), while the fill encodes the proportion of background proteins annotated to a term that are in the regulated list.
 
-The plots use the saved GO, KEGG and Reactome enrichment results. Bulk cells show enrichment in adhesion and membrane-related categories, whereas OCSCs show extracellular/lysosomal and metabolic categories.
+The analysis uses topGO weight01 Fisher tests, KEGG UniProt mappings and Reactome Entrez mappings. Annotation releases can change the terms and adjusted p values relative to the published panels. For the OCSC cellular component export, [GO:0031012](https://amigo.geneontology.org/amigo/term/GO:0031012) (extracellular matrix) replaces the obsolete GO:0062023 (collagen-containing extracellular matrix). Figure 3 uses the published lists from Supplementary Table 9.
 
 ```{r}
 #| label: enrichment
+#| results: hide
 #| fig-height: 7
-# Read the saved over-representation results for Gene Ontology, KEGG and Reactome.
-go <- read.delim(file.path(archived, "GO_enrichment.txt"))
-# Separate GO results by ontology and culture direction; standardize the direction labels.
-results <- split(go, go$table)
-names(results) <- sub("d$", "down", sub("u$", "up", names(results)))
-kegg2 <- read.delim(file.path(archived, "OC_Prot_KEGG_enrichment.txt"))
-react2 <- read.delim(file.path(archived, "OC_Prot_React_enrichment.txt"))
-# Use consistent direction fields in the saved pathway-enrichment results.
-kegg2$direction <- kegg2$updown
-react2$direction <- react2$updown
+# Keep symbols and UniProt accessions separate for each annotation database.
+symbols <- function(x) sub(";.*", "", x$PG.Genes)
+accessions <- function(x) sub(";.*", "", x$PG.ProteinGroups)
+geneUniverse <- unique(symbols(avg))
+go_tests <- function(groups) {
+  library(topGO)
+  tables <- list()
+  for (onto in c("BP", "CC", "MF")) {
+    annotations <- topGO::annFUN.org(whichOnto = onto, feasibleGenes = NULL,
+                                    mapping = "org.Hs.eg.db", ID = "symbol")
+    for (group in names(groups)) {
+      flags <- factor(as.integer(geneUniverse %in% symbols(groups[[group]])))
+      names(flags) <- geneUniverse
+      obj <- methods::new("topGOdata", ontology = onto, allGenes = flags,
+                          annot = topGO::annFUN.GO2genes, GO2genes = annotations,
+                          nodeSize = if (onto == "BP") 5L else 10L)
+      test <- topGO::runTest(obj, algorithm = "weight01", statistic = "fisher")
+      res <- topGO::GenTable(obj, weightFisher = test, orderBy = "weightFisher",
+                             topNodes = length(topGO::usedGO(obj)))
+      # GenTable prints very small values as "< 1e-20".
+      res$weightFisher <- as.numeric(sub("^< *", "", res$weightFisher))
+      res$p.adj <- p.adjust(res$weightFisher, method = "BH")
+      res$EnrichmentS <- res$Significant / res$Annotated
+      res$table <- paste0(onto, group)
+      tables[[paste0(onto, group)]] <- res
+      if (group %in% c("up", "down") && onto != "MF") {
+        ids <- switch(paste0(onto, group), CCup = "GO:0031012", CCdown = "GO:0005925",
+                      BPup = c("GO:0006027", "GO:0030574"), BPdown = c("GO:0007157", "GO:0034113"))
+        stopifnot(all(ids %in% topGO::usedGO(obj)))
+        genes <- unique(unlist(topGO::genesInTerm(obj, ids), use.names = FALSE))
+        save_table(data.frame(id = intersect(genes, symbols(groups[[group]]))),
+                   paste0("GO", onto, "_", group, "_for_string.tsv"))
+      }
+    }
+  }
+  tables
+}
+entrez <- function(x) clusterProfiler::bitr(unique(x), fromType = "SYMBOL",
+                                            toType = "ENTREZID", OrgDb = "org.Hs.eg.db")$ENTREZID
+geneUni <- entrez(geneUniverse)
+pathways <- function(groups, db, field) {
+  bind_rows(lapply(names(groups), function(group) {
+    x <- groups[[group]]
+    fit <- if (db == "KEGG") {
+      clusterProfiler::enrichKEGG(gene = accessions(x), organism = "hsa", keyType = "uniprot",
+        universe = accessions(avg), pvalueCutoff = 0.1, pAdjustMethod = "BH",
+        minGSSize = 10, maxGSSize = 500, qvalueCutoff = 0.2, use_internal_data = FALSE)
+    } else {
+      ReactomePA::enrichPathway(gene = entrez(symbols(x)), organism = "human",
+        universe = geneUni, pvalueCutoff = 0.05, pAdjustMethod = "BH",
+        minGSSize = 10, maxGSSize = 500, qvalueCutoff = 0.2, readable = FALSE)
+    }
+    if (is.null(fit)) stop("No mapping returned for ", db, " / ", group)
+    z <- as.data.frame(fit)
+    z[[field]] <- rep(group, nrow(z))
+    z$CountGO <- as.numeric(sub("/.*", "", z$BgRatio))
+    z$EnrichmentS <- z$Count / z$CountGO
+    z
+  }))
+}
+kegg2 <- pathways(regulated, "KEGG", "direction")
+save_table(kegg2, "OC_Prot_KEGG_enrichment.txt")
+react2 <- pathways(regulated, "Reactome", "direction")
+save_table(react2, "OC_Prot_React_enrichment.txt")
+results <- go_tests(regulated)
+save_table(bind_rows(results), "GO_enrichment.txt")
 # S7A: GO cellular component terms associated with bulk cultures (BH-adjusted p <= 0.05).
 results[["CCdown"]]$Term <- tools::toTitleCase(results[["CCdown"]]$Term)
 p <- ggplot(results[["CCdown"]][results[["CCdown"]]$p.adj<=0.05,], aes(
@@ -1151,14 +1266,13 @@ draw("S8D", p, 8, 7)
 
 ### S10 · Hallmark gene sets
 
-Hallmark GSEA compares metabolic signatures across the ranked proteome. Oxidative phosphorylation (A) is enriched toward the OCSC end of the ranking (adjusted p = 5 × 10⁻⁹), whereas glycolysis (B) is enriched toward bulk (adjusted p = 0.03116). These results describe protein-abundance signatures, not directly measured metabolic flux. GSEA significance statistics are taken from the saved enrichment results.
+Hallmark GSEA compares metabolic signatures across the ranked proteome. Oxidative phosphorylation (A) is enriched toward the OCSC end of the ranking (adjusted p = `r gsea_p(gseaH, "HALLMARK_OXIDATIVE_PHOSPHORYLATION", 2)`), whereas glycolysis (B) is enriched toward bulk (adjusted p = `r gsea_p(gseaH, "HALLMARK_GLYCOLYSIS")`). These results describe protein-abundance signatures, not directly measured metabolic flux.
 
 ```{r}
 #| label: hallmark
 #| fig-width: 12
 #| fig-height: 7
-# Use the proteome ranking and Hallmark memberships with the saved GSEA statistics.
-gseaH <- restore_gsea("hallmark", c("HALLMARK_OXIDATIVE_PHOSPHORYLATION", "HALLMARK_GLYCOLYSIS"))
+# Reuse the Hallmark analysis from Figure 1E.
 # S10A: display oxidative phosphorylation enrichment.
 p <- gseaplot2(gseaH, geneSetID = "HALLMARK_OXIDATIVE_PHOSPHORYLATION", title = "HALLMARK_OXIDATIVE_PHOSPHORYLATION", pvalue_table = T)
 draw("S10A", p, 12, 7)
@@ -1169,12 +1283,13 @@ draw("S10B", p, 10, 6)
 
 ### S11 · Patient clusters
 
-Panel A clusters complete patient-specific protein fold-change profiles into two groups: cluster A (P1, P2, P3, P4, P5, P7) and cluster B (P6, P8, P9, P10). Panel B restricts the heatmap to complete proteins passing the exploratory Mann–Whitney test at nominal p <0.02 and clusters rows by correlation. Panels C and D display the top five archived Reactome terms for the corresponding protein sets, emphasizing membrane trafficking and mitochondrial processes, respectively.
+Panel A clusters complete patient-specific protein fold-change profiles into two groups: cluster A (P1, P2, P3, P4, P5, P7) and cluster B (P6, P8, P9, P10). Panel B restricts the heatmap to complete proteins passing the exploratory Mann–Whitney test at nominal p <0.02 and clusters rows by correlation. Panels C and D display the top five Reactome terms for the corresponding protein sets, emphasizing membrane trafficking and mitochondrial processes, respectively.
 
 These clusters are exploratory, derived and compared in the same small cohort; the nominal selection threshold is not a multiple-testing-adjusted discovery claim.
 
 ```{r}
 #| label: clusters
+#| results: hide
 # Create a protein-by-patient matrix of matched Sph minus Adh log2 changes.
 filtered <- prot[, 1:27]
 Adh <- filtered[,col_adh]
@@ -1182,6 +1297,7 @@ Sph <- filtered[,col_sph]
 fc <- Sph - Adh
 colnames(fc) <- sub("\\_.*", "", colnames(fc))
 fc <- cbind(filtered[,1:7], fc)
+save_table(fc, "OC_Prot_filtered_fc.txt")
 filtered <- fc[,1:7]
 # S11A: cluster patient profiles using all complete protein fold-change rows.
 all_fc <- na.omit(fc[, patients])
@@ -1246,15 +1362,23 @@ fc_reg <- na.omit(fc_reg)
 breaks <- seq(-1.5, 1.5, length.out = 101)
 
 set.seed(123)
-heat("S11B", fc_reg,
+res <- heat("S11B", fc_reg,
          color = colorRampPalette(brewer.pal(n = 9, name = "RdBu"))(100),
          breaks = breaks,
          show_rownames = F,
          clustering_distance_rows = "correlation",
          cutree_rows = 2)
-# S11C/S11D: read saved Reactome results for the two protein sets and display five terms per set.
-react2 <- read.delim(file.path(archived, "React_enrichment_clusters.txt"))
-p <- ggplot(react2 %>% filter(cluster == "c1") %>% slice_head(n = 5), aes(
+# Recover the two row clusters directly from the S11B dendrogram.
+clusters <- data.frame(PG.ProteinGroups = rownames(fc_reg), fc_reg,
+                       cluster = cutree(res$tree_row, k = 2))
+clusters <- left_join(clusters, fc[, 1:4], by = "PG.ProteinGroups")
+save_table(clusters, "clusters.txt")
+sets <- split(clusters, paste0("c", clusters$cluster))
+react2 <- pathways(sets, "Reactome", "cluster")
+save_table(react2, "React_enrichment_clusters.txt")
+save_table(pathways(sets, "KEGG", "cluster"), "KEGG_enrichment_clusters.txt")
+save_table(bind_rows(go_tests(sets)), "GO_enrichment_clusters.txt")
+p <- ggplot(react2 %>% dplyr::filter(cluster == "c1") %>% slice_head(n = 5), aes(
   x = -log(p.adjust, 10),
   y = reorder(Description, -p.adjust),
   fill = EnrichmentS
@@ -1270,7 +1394,7 @@ p <- ggplot(react2 %>% filter(cluster == "c1") %>% slice_head(n = 5), aes(
 draw("S11C", p)
 
 # S11D: show the second protein set using a separate color gradient.
-p <- ggplot(react2 %>% filter(cluster == "c2") %>% slice_head(n = 5), aes(
+p <- ggplot(react2 %>% dplyr::filter(cluster == "c2") %>% slice_head(n = 5), aes(
   x = -log(p.adjust, 10),
   y = reorder(Description, -p.adjust),
   fill = EnrichmentS
@@ -1288,14 +1412,26 @@ draw("S11D", p)
 
 ### S12 · Sample source
 
-Panel A compares `STEM_UP` across the three sample sources (one-way ANOVA p = 1.48 × 10⁻⁹). Panel B stratifies patients by chemotherapy response and sample source. The response-by-source interaction is not statistically significant (p = 0.6691).
+```{r}
+#| label: source-tests
+# Compare nested models on the same patients.
+s12 <- na.omit(cohort[c("STEM_UP", "Sample.Source", "Tumor.response")])
+source_only <- lm(STEM_UP ~ Sample.Source, data = s12)
+additive <- lm(STEM_UP ~ Sample.Source + Tumor.response, data = s12)
+interaction_fit <- lm(STEM_UP ~ Sample.Source * Tumor.response, data = s12)
+response_test <- anova(source_only, additive)
+interaction_test <- anova(additive, interaction_fit)
+source_p <- anova(source_only)[["Pr(>F)"]][1]
+```
 
-To evaluate the association between chemotherapy response and the STEM_UP score conditional on sample source, the source-only and additive models can be compared using the residual sums of squares shown below. This gives an approximate source-adjusted F(1,154) = 1.68 (p ≈ 0.197), based on the displayed rounded sums of squares. Thus, evidence for a response association is attenuated when sample source is included.
+Panel A compares `STEM_UP` across the three sample sources (one-way ANOVA p = `r format(source_p, digits = 3)`). Panel B stratifies patients by chemotherapy response and sample source. The response-by-source interaction is not statistically significant (p = `r sprintf("%.4f", interaction_test[["Pr(>F)"]][2])`).
+
+Adding chemotherapy response to the source-only model gives F(`r response_test$Df[2]`, `r df.residual(additive)`) = `r sprintf("%.4f", response_test$F[2])`, p = `r sprintf("%.4f", response_test[["Pr(>F)"]][2])`. The association between response and `STEM_UP` is no longer statistically significant after accounting for sample source.
 
 ```{r}
 #| label: source
 # Use patient-level clinical and ssGSEA data from Figure 4.
-ssGSEA <- cohort
+ssGSEA <- s12
 # S12A: compare STEM_UP distributions across clinical sample sources.
 p <- ggplot(ssGSEA, aes(x = Sample.Source, y = STEM_UP, fill = Sample.Source)) +
   geom_boxplot(alpha = 0.7) +
@@ -1304,9 +1440,7 @@ p <- ggplot(ssGSEA, aes(x = Sample.Source, y = STEM_UP, fill = Sample.Source)) +
   theme_minimal()
 draw("S12A", p)
 
-# Fit the source-only ANOVA; its residual sum of squares is used for the conditional response test.
-mod <- aov(STEM_UP ~ Sample.Source, data = ssGSEA)
-summary(mod)
+anova(source_only)
 # S12B: stratify by source and chemotherapy response.
 p <- ggplot(ssGSEA, aes(x =  Sample.Source, y = STEM_UP, fill = Tumor.response)) +
   geom_boxplot(position = position_dodge(width = 0.8), alpha = 0.7) +
@@ -1315,15 +1449,8 @@ p <- ggplot(ssGSEA, aes(x =  Sample.Source, y = STEM_UP, fill = Tumor.response))
   theme_minimal()
 draw("S12B", p)
 
-# Fit the factorial model, including the response-by-source interaction.
-mod <- aov(STEM_UP ~ Tumor.response * Sample.Source, data = ssGSEA)
-summary(mod)
-# Fit the additive model. summary(aov()) uses sequential (type I) sums of squares;
-# the response-first term is tested before source. For the response effect conditional
-# on source, compare the source-only and additive-model residual sums of squares,
-# or enter Sample.Source first in the formula.
-mod <- aov(STEM_UP ~ Tumor.response + Sample.Source, data = ssGSEA)
-summary(mod)
+response_test
+interaction_test
 ```
 
 ### S13 · Protein correction
