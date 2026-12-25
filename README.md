@@ -4,65 +4,125 @@ Analysis code and Quarto report accompanying [Franciosa et al., *Quantitative Pr
 
 ## Experimental overview
 
-The study compares ten matched patient-derived, treatment-naive high-grade serous ovarian cancer (HGSOC) cultures grown as adherent bulk cells and as spheroids enriched for ovarian cancer stem cells (OCSCs). Label-free DIA proteomics and TMT-based phosphoproteomics characterize culture-associated molecular changes; independent published proteome datasets provide biological and clinical context. Positive log2 fold changes indicate higher abundance in OCSCs. The patient is the biological replicate, and technical DIA injections are averaged before statistical testing.
+The study compares ten matched patient-derived, treatment-naive high-grade serous ovarian cancer (HGSOC) cultures grown as adherent bulk cells and as spheroids enriched for ovarian cancer stem cells (OCSCs). Label-free DIA proteomics and TMT-based phosphoproteomics characterize culture-associated molecular changes; independent published proteome datasets provide biological and clinical context.
 
-[OC_paper.qmd](OC_paper.qmd) follows the published figure order. It performs the proteome and phosphoproteome analysis from the Spectronaut and Perseus-expanded MaxQuant exports, including filtering, normalization, replicate averaging and patient-blocked limma models. The notebook calculates enrichment from the measured proteome, analyzes external cohort scores and links to the experimental figures.
+[OC_paper.qmd](OC_paper.qmd) follows the published figure order and contains the statistical analyses, functional enrichment analyses and visualizations. Positive log2 fold changes indicate higher abundance in OCSCs. The patient is the biological replicate, and technical DIA injections are averaged before statistical testing.
 
-## Run the analysis report
+## Getting started
 
-Install R and Quarto. Open [OC_paper.Rproj](OC_paper.Rproj) in RStudio and run the following in the R console. The notebook was tested with R 4.6.0 and requires a limma version supporting `eBayes(legacy = TRUE)`.
+1. Download or clone this repository.
+2. Install R and Quarto, and open [OC_paper.Rproj](OC_paper.Rproj) in RStudio.
+3. Install the R packages listed below.
+4. Download and prepare the [input data](#input-data).
+5. Generate the [ssGSEA scores](#external-cohort-analysis).
+6. [Render the Quarto report](#render-the-report).
+
+### R packages
+
+The notebook was tested with R 4.6.0 and requires a version of limma that supports `eBayes(legacy = TRUE)`.
 
 ```r
 install.packages(c("BiocManager", "ggplot2", "ggrepel", "pheatmap",
                    "RColorBrewer", "knitr", "rmarkdown", "dplyr",
                    "tidyr", "ggbiplot", "eulerr", "khroma", "reshape2", "data.table"))
-BiocManager::install(c("limma", "enrichplot", "clusterProfiler", "topGO", "org.Hs.eg.db", "ReactomePA"))
+BiocManager::install(c("limma", "enrichplot", "clusterProfiler", "topGO",
+                       "org.Hs.eg.db", "ReactomePA"))
 ```
 
-The repository includes four processed tables for the revision analyses. To render the complete notebook, prepare the [local inputs](#local-inputs) and [external cohort scores](#external-cohort-scores) below.
+Internet access is required for the initial MSigDB download and for KEGG enrichment.
 
-To keep inputs elsewhere, set `OC_DATA_DIR` in a local project `.Renviron` to their parent folder. Use forward slashes and restart RStudio after changing it.
+## Input data
+
+Place the input files in the following folders inside the project directory. The four files marked **included** are supplied with the repository for the additional analyses. The ssGSEA score tables are generated as described in the [external cohort analysis](#external-cohort-analysis) section.
 
 ```text
-OC_DATA_DIR="D:/research/OC_paper/data"
+data/
+├── dia prot/
+│   ├── 20231223_113739_20231025_GF_OC_Prot_dDIA_Report.tsv
+│   ├── 20241118_135212_20231025_GF_OC_Prot_dDIA_Report.tsv
+│   ├── PDGFR_precursors_Report.tsv
+│   ├── proliferation.index.txt
+│   ├── string-up.txt
+│   ├── string-down.txt
+│   ├── 20241123_090954_20231025_GF_OC_Prot_dDIA_Report_norm.tsv  (included)
+│   ├── CD44_protein_Report.tsv                                   (included)
+│   └── CD44_precursors_Report.tsv                                (included)
+├── tmt phos/
+│   ├── Log2_exp_Phospho(STY)Sites.txt
+│   ├── evidence.txt
+│   ├── kinase_table.csv
+│   └── labeling_efficiency.tsv                                   (included)
+├── Mann/
+│   ├── 1-s2.0-S2405471219301152-mmc3.xlsx
+│   └── ssGSEA_Yang.txt
+└── Chowdhury/
+    ├── FFPE_discovery_globalprotein_imputed.tsv
+    ├── FFPE_clinical.txt
+    └── ssGSEA_mean-patient.txt
 ```
 
-Render the QMD in RStudio or run `quarto render OC_paper.qmd` in the project directory. Keep `OC_paper.html` beside `figures/` for the local PDF links. The report records package versions under Computing environment.
+The sections below explain where to obtain each file and whether any preparation is required.
 
-## Data access
+### Proteome and phosphoproteome data
 
-### Published datasets
+The raw mass spectrometry data and accompanying search results are available through [PRIDE PXD061015](https://www.ebi.ac.uk/pride/archive/projects/PXD061015). The deposit contains the December 2023 DIA report, Spectronaut experiment (.sne), MaxQuant output (txt.zip), FASTA files and raw spectra. The workflow begins with processed Spectronaut and MaxQuant/Perseus tables; it does not reprocess the raw spectra.
 
-| Study and panels | Where to download | What to use |
+| File | Preparation |
+|---|---|
+| `20231223_113739_20231025_GF_OC_Prot_dDIA_Report.tsv` | Download the DIA report containing log2 protein-group quantities for the 40 LC–MS injections. |
+| `20241118_135212_20231025_GF_OC_Prot_dDIA_Report.tsv` | Additional Spectronaut report from the same experiment. It provides protein-group, gene, protein description, protein name and FASTA file annotations, plus experiment-wide counts of stripped sequences, modified sequences and precursors. |
+| `PDGFR_precursors_Report.tsv` | Spectronaut precursor report used for Figure S14C, containing precursor identifiers, protein/gene annotations, q values and quantities for the 40 injections. The report used for this panel must contain only PDGFRB precursors, as the QMD sums the precursor quantities across all rows. |
+| `Log2_exp_Phospho(STY)Sites.txt` | MaxQuant phosphosite table with site multiplicities expanded in Perseus and reporter-ion intensities log2-transformed. |
+| `evidence.txt` | Evidence table from the same MaxQuant match-between-runs (MBR) search used to generate the phosphosite table. |
+
+Save the DIA reports in `data/dia prot/` and the phosphoproteome tables in `data/tmt phos/`. The QMD uses the original export column order, so preserve the headers and column layout when preparing these files.
+
+### Supplementary tables from this publication
+
+The following small reference tables can be obtained from the [article supplements](https://pmc.ncbi.nlm.nih.gov/articles/PMC12142526/#associated-data).
+
+| Supplementary table | Preparation | Output file |
 |---|---|---|
-| Franciosa et al. (Figures 1–5 and supplements) | [PRIDE PXD061015](https://www.ebi.ac.uk/pride/archive/projects/PXD061015) and [article supplements](https://pmc.ncbi.nlm.nih.gov/articles/PMC12142526/#associated-data) | The deposit contains the December 2023 DIA report, Spectronaut experiment (.sne), MaxQuant output (txt.zip), FASTA files and raw spectra. |
-| Yang et al. (Figure 3A, S5) | [Table S2, temporal proteomic data (XLSX)](https://ars.els-cdn.com/content/image/1-s2.0-S2405471219301152-mmc3.xlsx) in [Yang et al., Cell Systems](https://www.sciencedirect.com/science/article/pii/S2405471219301152#app2) | Use the **Raw Proteome Data** sheet with four replicates and one pooled sample per time point. See the export instructions below. |
-| Chowdhury et al. (Figure 4, S12) | [Processed tables (ZIP)](https://www.dropbox.com/s/7zul3j1vyrxo40c/processed_data.zip?dl=1) and [Table S1 (XLSX)](https://ars.els-cdn.com/content/image/1-s2.0-S0092867423007377-mmc1.xlsx) from [Chowdhury et al., Cell](https://pmc.ncbi.nlm.nih.gov/articles/PMC10414761/) | Extract `processed_data/FFPE_discovery_globalprotein_imputed.tsv` from the ZIP. Export the entire `FFPE_Discovery_clinical` sheet of Table S1 as tab-separated `FFPE_clinical.txt` with its header and literal `NA` values. Put both files in `data/Chowdhury/`. The discovery cohort is also registered as [PDC000360](https://proteomic.datacommons.cancer.gov/pdc/study/PDC000360). |
-| Proliferation signature (S6) | [Table S3 (XLSX)](https://journals.plos.org/ploscompbiol/article/file?type=supplementary&id=info:doi/10.1371/journal.pcbi.1010604.s008) from [Locard-Paulet et al.](https://doi.org/10.1371/journal.pcbi.1010604) | In the `Supplementary Table S3` sheet, filter `Signature gene` to `TRUE`. Save only the `Uniprot` column, including its header and 157 accessions, as `data/dia prot/proliferation.index.txt`. |
+| [Table 6 – RoKAI](https://ars.els-cdn.com/content/image/1-s2.0-S1535947625000635-mmc6.xlsx) | Export the `kinase_table` worksheet as CSV, preserving the header and all 244 rows. | `data/tmt phos/kinase_table.csv` |
+| [Table 9 – STRING networks](https://ars.els-cdn.com/content/image/1-s2.0-S1535947625000635-mmc9.xlsx) | Export the `string-up` and `string-down` worksheets as separate tab-delimited text files. Rename the column header from `Gene name` to `id`. | `data/dia prot/string-up.txt` and `data/dia prot/string-down.txt` |
 
-Place the unchanged Yang workbook in `data/Mann/`. The preparation script reads the second sheet, assigns the nine time points and rounds log2 quantities to two decimal places. For replication it preserves the original text export’s date formatting of 17 rows (13 distinct mouse gene symbols in the Marc, March and Sept families). These labels do not map as gene symbols. To use the original symbols for a sensitivity analysis, set `reproduce_export = FALSE` in the call to `yang_table()` and rerun GenePattern. The existing `stem_mann.txt` export can also be used in place of the workbook.
+The [RoKAI](https://rokai.io/) table contains kinase activity estimates for Figure 5D. The STRING lists contain the published gene sets for Figures 3B and 3C (42 and 65 genes, respectively).
 
-### Local inputs
+### Yang et al. dataset
 
-The paths below are relative to `data/` or `OC_DATA_DIR`. The four revision inputs are included in this repository and are described under [Revision analyses](#revision-analyses). The remaining files stay local. Some require processing in the original software before rendering.
+Download [Supplementary Table S2 (XLSX)](https://ars.els-cdn.com/content/image/1-s2.0-S2405471219301152-mmc3.xlsx) from [Yang et al., *Cell Systems*](https://www.sciencedirect.com/science/article/pii/S2405471219301152#app2) and place the original workbook in `data/Mann/`.
 
-| Folder | File | Origin and use |
-|---|---|---|
-| `dia prot/` | `20231223_113739_20231025_GF_OC_Prot_dDIA_Report.tsv` | DIA log2 protein-group quantities from PXD061015. |
-| `dia prot/` | `20241118_135212_20231025_GF_OC_Prot_dDIA_Report.tsv` | Companion Spectronaut export of the same experiment. Include protein group, gene, description, protein name, FASTA file and experiment-wide stripped sequence, modified sequence and precursor counts. |
-| `dia prot/` | `PDGFR_precursors_Report.tsv` | Spectronaut precursor export for PDGFRA and PDGFRB with gene, UniProt ID, precursor ID, q values and quantities for the 40 runs (S14). |
-| `dia prot/` | `proliferation.index.txt` | Published accession list for S6. The QMD computes the sample indices. |
-| `dia prot/` | `string-up.txt`, `string-down.txt` | Download [Supplementary Table 9](https://ars.els-cdn.com/content/image/1-s2.0-S1535947625000635-mmc9.xlsx). Export the `string-up` and `string-down` sheets separately as tab-delimited text, renaming the single column from `Gene name` to `id`. These are the published STRING lists for Figures 3B and 3C (42 and 65 genes). |
-| `tmt phos/` | `evidence.txt`, `Log2_exp_Phospho(STY)Sites.txt` | Use evidence and phosphosites from the same MaxQuant MBR search. Expand site multiplicities in Perseus and log2-transform reporter intensities for the second file. |
-| `tmt phos/` | `kinase_table.csv` | Download [Supplementary Table 6](https://ars.els-cdn.com/content/image/1-s2.0-S1535947625000635-mmc6.xlsx). Export the `kinase_table` sheet as comma-separated CSV, retaining the header and all 244 rows of [RoKAI](https://rokai.io/) results for Figure 5D. |
-| `Mann/` | `1-s2.0-S2405471219301152-mmc3.xlsx` | Yang Table S2, used only by the preparation script. |
-| `Chowdhury/` | `FFPE_discovery_globalprotein_imputed.tsv`, `FFPE_clinical.txt` | Chowdhury processed protein and clinical tables. |
-| `Mann/`, `Chowdhury/` | `ssGSEA_Yang.txt`, `ssGSEA_mean-patient.txt`, respectively | GenePattern outputs from the steps below. |
+The preparation script reads the **Raw Proteome Data** worksheet and processes the proteomic time course for ssGSEA (Figure 3A and Figure S5). Alternatively, the same worksheet can be supplied as a tab-delimited export named `stem_mann.txt` in the same folder, using the expected input format.
 
-### External cohort scores
+### Chowdhury et al. dataset
 
-1. Run the QMD chunks `inputs`, `process-dia`, `presence-absence` and `build-gmx` in order. The last chunk writes `results/ssGSEA-input/mygs.gmx` for both cohorts. Each signature combines differentially abundant proteins with proteins detected exclusively in the corresponding condition.
-2. Run [R/prepare_ssgsea.R](R/prepare_ssgsea.R) from the project root to prepare the expression matrices. The Yang workflow uses QRILC imputation with seed 2025.
+Download the [processed data archive (ZIP)](https://www.dropbox.com/s/7zul3j1vyrxo40c/processed_data.zip?dl=1) and [Supplementary Table S1 (XLSX)](https://ars.els-cdn.com/content/image/1-s2.0-S0092867423007377-mmc1.xlsx) from [Chowdhury et al., *Cell*](https://pmc.ncbi.nlm.nih.gov/articles/PMC10414761/).
+
+1. Extract `processed_data/FFPE_discovery_globalprotein_imputed.tsv` from the ZIP archive.
+2. Export the entire `FFPE_Discovery_clinical` worksheet of Supplementary Table S1 as a tab-delimited file named `FFPE_clinical.txt`. Retain the column headers and literal `NA` values.
+3. Place both files in `data/Chowdhury/`.
+
+These tables provide the protein abundances and clinical annotations for Figures 4 and S12. The discovery cohort is also available through [PDC000360](https://proteomic.datacommons.cancer.gov/pdc/study/PDC000360).
+
+### Proliferation signature
+
+Download [Supplementary Table S3 (XLSX)](https://journals.plos.org/ploscompbiol/article/file?type=supplementary&id=info:doi/10.1371/journal.pcbi.1010604.s008) from [Locard-Paulet et al.](https://doi.org/10.1371/journal.pcbi.1010604).
+
+In the `Supplementary Table S3` worksheet, select rows with `Signature gene` equal to `TRUE`. Save the `Uniprot` column, including its header and 157 accessions, as `data/dia prot/proliferation.index.txt`. The QMD uses this list to calculate the proliferation index for Figure S6.
+
+## External cohort analysis
+
+The external datasets are used to examine the OCSC-associated protein signature during the transition from naive to primed pluripotency (Yang et al.) and in chemotherapy-refractory versus sensitive ovarian tumors (Chowdhury et al.). The ssGSEA calculations are performed in GenePattern; the QMD analyzes the resulting scores.
+
+### 1. Generate the gene sets
+
+Open `OC_paper.qmd` in RStudio and run the chunks `inputs`, `process-dia`, `presence-absence` and `build-gmx`, in that order. This generates `results/ssGSEA-input/mygs.gmx`.
+
+The GMX file contains two gene sets, `STEM_UP` and `STEM_DN`, based on differentially abundant proteins and proteins detected exclusively in either culture condition. The published gene sets are also listed in Supplementary Table 8 of the article.
+
+### 2. Prepare the expression matrices
+
+Install the additional R packages and run [R/prepare_ssgsea.R](R/prepare_ssgsea.R) from the project directory:
 
 ```r
 install.packages(c("homologene", "imputeLCMD", "readxl"))
@@ -70,82 +130,133 @@ BiocManager::install("DAPAR")
 source("R/prepare_ssgsea.R")
 ```
 
-3. Use the non-pooled `Yang_norm_imp.txt` and the patient-averaged `FFPE_discovery_globalprotein_imputed_mean-patient.txt` in `results/ssGSEA-input/`. Convert each to GCT with gene symbols as row names. Run [GenePattern ssGSEAProjection](https://www.genepattern.org/modules/docs/ssGSEAProjection/6/) separately for each matrix with the shared GMX file and `combine.add`. The module pairs `STEM_UP` and `STEM_DN` by suffix and adds the per-sample difference `STEM = STEM_UP − STEM_DN` for Figure S5A. The GMX contains only the two directional sets.
-4. Save the score matrices at the two paths above, tab-delimited with the sample IDs across columns and `STEM`, `STEM_UP` and `STEM_DN` as row names. Omit GCT metadata lines and the description column. The QMD checks the combined score against the two directional scores within export rounding and computes it if the `STEM` row is absent. Render the complete QMD.
+The script generates the following tables in `results/ssGSEA-input/`:
 
-### Tables generated by the notebook
+| Dataset | File |
+|---|---|
+| Yang et al., mouse-to-human homolog mapping, normalization and QRILC imputation (seed 2025); pooled samples excluded | `Yang_norm_imp.txt` |
+| Chowdhury et al., repeated measurements averaged by patient | `FFPE_discovery_globalprotein_imputed_mean-patient.txt` |
 
-The QMD writes tables to `results/`. No precomputed GO, KEGG, Reactome or ranked GSEA tables are required.
+Convert each processed expression matrix to GCT format for GenePattern, with gene symbols identifying rows and sample IDs identifying columns.
 
-- The DIA and TMT processing chunks export cleaned, normalized and fitted tables with the prefixes `OC_Prot_` and `OC_Phos_`. The presence/absence analysis writes `only.in.one.group.txt`.
-- Figures 1E and S10 use the complete Hallmark and C2 CGP collections from [msigdbr 7.5.1](https://cran.r-project.org/src/contrib/Archive/msigdbr/msigdbr_7.5.1.tar.gz). The QMD caches the package archive on first use and writes `gsea_hallmark.txt` and `gsea_C2_CGP.txt`.
-- Figures S7–S8 use `GO_enrichment.txt`, `OC_Prot_KEGG_enrichment.txt` and `OC_Prot_React_enrichment.txt`. The QMD also writes current GO term lists and annotates the published STRING lists for Cytoscape. The current cellular component export uses GO:0031012, the [replacement for GO:0062023](https://amigo.geneontology.org/amigo/term/GO:0062023). The published networks use Supplementary Table 9.
-- Figure S11 uses `clusters.txt` and the corresponding `*_enrichment_clusters.txt` tables. Cluster membership comes from the S11B row dendrogram.
+### 3. Calculate ssGSEA scores
 
-Internet access is needed for KEGG and the initial MSigDB download. Updated annotations and permutation estimates can change individual terms and p values relative to the paper.
+Run [GenePattern ssGSEAProjection](https://www.genepattern.org/modules/docs/ssGSEAProjection/6/) separately for each expression matrix, using the same `mygs.gmx` file. Select the `combine.add` option to retain both directional scores and their difference, `STEM = STEM_UP − STEM_DN`.
 
+Export each score matrix as tab-delimited text with sample IDs as column headers and gene-set names as row identifiers. Remove the GCT metadata lines and description column. The required rows are `STEM_UP` and `STEM_DN`; the QMD calculates the combined `STEM` score if it is not supplied.
 
-Store optional reference PDFs in `figures/originals/`, including `Figure1.pdf` through `Figure6.pdf`, `Supplementary-figure-1.pdf` through `Supplementary-figure-14.pdf`, and the GSEA and STRING exports. The notebook links to them without modifying them.
+Save the outputs as:
+
+- `data/Mann/ssGSEA_Yang.txt`
+- `data/Chowdhury/ssGSEA_mean-patient.txt`
+
+Both files are required to render the full report.
+
+**Optional preprocessing setting for Yang et al.** The default settings reproduce the original text-export preprocessing (including rounded log2 intensities and Excel-converted gene labels). To preserve the original gene symbols, set `reproduce_export = FALSE` in `yang_table()` and regenerate the Yang ssGSEA scores.
+
+## Render the report
+
+Once all required data and ssGSEA scores are in place, open [OC_paper.qmd](OC_paper.qmd) in RStudio and click **Render**. Alternatively, run the following command from the project directory:
+
+```bash
+quarto render OC_paper.qmd
+```
+
+The workflow generates:
+
+- `OC_paper.html`: the analysis report, including code, figures and numerical results.
+- `figures/`: individual figures in vector PDF format.
+- `results/`: processed quantitative data, statistical results, gene sets and enrichment tables.
+
+Package versions are recorded at the end of the report. The HTML embeds the rendered figures; keep it in the project directory if you wish to use its links to local PDFs.
+
+### Generated result tables
+
+The QMD calculates the enrichment analyses directly. The published GO, KEGG, Reactome and GSEA output tables do not need to be downloaded separately.
+
+| Output | Location under `results/` |
+|---|---|
+| Cleaned, normalized and fitted proteome/phosphoproteome tables | Files beginning with `OC_Prot_` or `OC_Phos_` |
+| Proteins detected exclusively in one condition | `only.in.one.group.txt` |
+| GSEA for the Hallmark and C2 CGP collections | `gsea_hallmark.txt`, `gsea_C2_CGP.txt` |
+| GO, KEGG and Reactome enrichment | `GO_enrichment.txt`, `OC_Prot_KEGG_enrichment.txt`, `OC_Prot_React_enrichment.txt` |
+| STRING input and annotated network tables for Cytoscape | GO term gene lists and `STRING_*_with_data.txt` |
+| Protein clusters and their functional enrichment (Figure S11) | `clusters.txt` and `*_enrichment_clusters.txt` |
+
+GSEA uses the full Hallmark and C2 CGP collections from [MSigDB 7.5.1](https://cran.r-project.org/src/contrib/Archive/msigdbr/msigdbr_7.5.1.tar.gz), downloaded automatically on first use. Updated pathway annotations and enrichment estimates may change individual terms and p values relative to the published results.
+
+### Optional: store input data outside the repository
+
+The default data directory is `data/` within the project. If the data are stored elsewhere, create a file named `.Renviron` in the project directory containing the path to the folder that holds `dia prot/`, `tmt phos/`, `Mann/` and `Chowdhury/`. For example:
+
+```text
+OC_DATA_DIR="D:/research/OC_paper/data"
+```
+
+Use forward slashes in the path and restart RStudio after changing this setting.
+
+### Optional: published figure PDFs
+
+Individual published figures or external analysis PDFs may be placed in `figures/originals/`. The report links to these files when present; they are not required to run the analysis. The recognized filenames include `Figure1.pdf` through `Figure6.pdf`, `Supplementary-figure-1.pdf` through `Supplementary-figure-14.pdf`, and the GSEA and STRING exports.
 
 ## Figure guide
 
-The table summarizes the computational analyses and associated experimental or external figures.
-
-| Figure | Analyses included in the notebook | Additional published panels |
+| Published figure | Analyses generated by the QMD | Other panels available in the article |
 |---|---|---|
-| 1 | C identification counts, E Boquest running enrichment curves | A–B microscopy and workflow, D qPCR |
-| 2 | A PCA, B volcano, C paired changes, E condition-specific abundance | D immunoblots |
-| 3 | A Yang time course and ANOVA, B–C input gene counts | B–C STRING networks |
-| 4 | Patient-level response comparison from ssGSEA scores | Original layout |
-| 5 | A volcano, B PDGFR changes, D kinase plot from RoKAI results | C immunoblots |
-| 6 | None | Sphere formation assays |
-| S1–S6 | S1 coverage and overlap, S3 markers, S5 time courses, S6 proliferation | S2 and S4, original layouts |
-| S7–S11 | S7–S8 enrichment plots, S10 Hallmark curves, S11 full and selected heatmaps and Reactome plots | S9A EMT GSEA and S9B qPCR; original curated annotations |
-| S12–S14 | Source comparisons, PCA with and without protein correction, PDGFRA and PDGFRB intensities, precursor sum and corrected receptor heatmap | Original layouts |
+| 1 | C: identification counts; E: Boquest GSEA | A–B: microscopy and workflow; D: qPCR |
+| 2 | A: PCA; B: volcano plot; C: paired changes; E: condition-specific abundance | D: immunoblots |
+| 3 | A: Yang time course and ANOVA; B–C: STRING input gene counts and quantitative annotations | B–C: STRING networks |
+| 4 | Patient-level comparison of ssGSEA scores by chemotherapy response | — |
+| 5 | A: volcano plot; B: PDGFR changes; D: kinase activity plot from RoKAI results | C: immunoblots |
+| 6 | — | Sphere formation assays |
+| S1–S6 | S1: coverage and overlap; S3: markers; S5: time courses; S6: proliferation | S2: immunofluorescence; S4: survival analyses |
+| S7–S11 | S7–S8: enrichment; S10: Hallmark GSEA; S11: heatmaps and Reactome enrichment | S9: EMT GSEA and qPCR |
+| S12–S14 | S12: sample-source analysis; S13: PCA before and after protein correction; S14: PDGFRA/PDGFRB protein intensities, PDGFRB precursor sum and corrected receptor phosphorylation | — |
 
-The QMD calculates GSEA curves and permutation statistics from ranked proteins. Spectrum searches, GenePattern ssGSEA, RoKAI and STRING network analysis run externally.
+The QMD performs ranked GSEA and pathway enrichment. Spectrum searches, GenePattern ssGSEA, RoKAI kinase activity inference and STRING network analysis are performed externally.
 
-## Revision analyses
+## Additional analyses
 
-The repository includes four input tables for the analyses below. Each section describes how to run the analysis independently.
+The following analyses use four processed input tables included in the repository. They are also part of the full Quarto report and can be run separately as described below.
 
 ### DIA protein normalization in Spectronaut
 
-The [Spectronaut-normalized export](data/dia%20prot/20241123_090954_20231025_GF_OC_Prot_dDIA_Report_norm.tsv) contains the log2 intensities used for this sensitivity analysis. Run the `inputs` and `sn-normalization` chunks to reproduce the alternative fit. To compare it with median alignment, also run `process-dia` before `sn-agreement`.
+Input: [20241123_090954_20231025_GF_OC_Prot_dDIA_Report_norm.tsv](data/dia%20prot/20241123_090954_20231025_GF_OC_Prot_dDIA_Report_norm.tsv).
 
-The alternative fit averages the exported log2 intensities directly. Both models test the same 6,558 protein groups. The log2 fold changes correlate at Pearson r = 0.992. Spectronaut normalization yields 279 increases and 275 decreases, compared with 246 and 349 under median alignment. No significant call reverses direction.
+The alternative analysis averages the Spectronaut-normalized log2 intensities directly and compares this approach with the median alignment used in the main analysis.
+
+Run the `inputs` and `sn-normalization` chunks for the alternative fit. To compare it with median alignment, also run `process-dia` before `sn-agreement`.
+
+Both fits test 6,558 protein groups. Their log2 fold changes correlate at Pearson r = 0.992. Spectronaut normalization yields 279 increases and 275 decreases, compared with 246 and 349 under median alignment. No protein is classified as significantly regulated in opposite directions by the two methods.
 
 ### CD44 isoforms
 
-The separate Spectronaut search included CD44 isoforms in the FASTA database. Its two exports contain one protein group and 22 precursor entries across 40 injections. The notebook plots the protein group, precursor counts, summed intensities and individual precursor profiles. Shared peptide signals cannot establish expression of specific isoforms.
+Inputs:
 
-To reproduce these four plots with the included files, run the **Inputs and conventions** setup chunk (`inputs`) and then the four `cd44-` chunks under **Revision analyses** in order. The other study inputs are unnecessary for this subset.
+- [CD44_protein_Report.tsv](data/dia%20prot/CD44_protein_Report.tsv)
+- [CD44_precursors_Report.tsv](data/dia%20prot/CD44_precursors_Report.tsv)
+
+These reports were obtained from a separate Spectronaut search against a FASTA database containing CD44 isoforms. They contain one protein group and 22 precursor entries across 40 injections.
+
+The QMD visualizes protein-group abundance, the number of detected precursors, summed precursor intensities and individual precursor profiles. Shared peptide signals cannot establish expression of specific isoforms.
+
+To run this analysis independently, execute the `inputs` chunk and then the four CD44 chunks (`cd44-protein`, `cd44-counts`, `cd44-sum` and `cd44-precursors`) in order.
 
 ### TMT labeling efficiency
 
-The [standalone R script](R/labeling_efficiency_reconstructed.R) estimates TMT labeling efficiency from the variable-label search using base R.
+Input: [labeling_efficiency.tsv](data/tmt%20phos/labeling_efficiency.tsv), containing the seven required columns from the variable-label MaxQuant search (16,685 entries).
 
-The included `data/tmt phos/labeling_efficiency.tsv` contains the seven columns required for this calculation across 16,685 entries. The script can also read the full `modificationSpecificPeptides.txt` from the variable-label search. The main phosphosite search in PRIDE uses different modifications and lacks the required TMT columns. Run the script from the project root.
+Run the [labeling efficiency script](R/labeling_efficiency_reconstructed.R) from the project directory:
 
 ```r
 source("R/labeling_efficiency_reconstructed.R")
 ```
 
-This estimate uses a reconstructed counting rule. Within each plex, the script excludes reverse hits and potential contaminants and counts each observed phosphopeptide entry once. An entry counts as labeled if it carries at least one TMT tag. The percentage describes peptide entries with a label, not the fraction of all available amines labeled.
+Alternatively, the script can use the full `modificationSpecificPeptides.txt` table from the variable-label search in `data/tmt phos/`. The main phosphosite search in PRIDE used different modifications and does not contain the columns needed for this calculation.
+
+Labeling efficiency is calculated separately for each TMT plex as the percentage of observed phosphopeptide entries carrying at least one TMT label, after excluding reverse hits and potential contaminants. This measure describes labeling at the phosphopeptide-entry level, not the fraction of all available amines that were labeled.
 
 | Plex | Rows with a TMT tag | Phosphopeptide rows | Percentage |
 |---|---:|---:|---:|
 | TMT1 | 11,243 | 11,650 | 96.506% |
 | TMT2 | 11,071 | 11,409 | 97.037% |
-
-## Analysis overview
-
-The notebook computes paired culture-condition contrasts using limma with patient as a blocking factor. The DIA proteome is median-normalized, and the two technical injections per sample are averaged. The phosphoproteome is quantile-normalized after filtering for confidently localized site entries. The notebook computes enrichment from the DIA results and plots externally calculated kinase activities and cohort scores.
-
-| Dataset | Number of entries |
-|---|---:|
-| Protein groups | 6,780 |
-| Phosphosite entries | 13,489 |
-| Confidently localized phosphosite entries | 9,918 |
-
-Render [OC_paper.qmd](OC_paper.qmd) locally to generate the HTML report with analytical methods, figure panels and numerical results.
